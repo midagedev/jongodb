@@ -631,8 +631,6 @@ public final class RealMongodBackend implements DifferentialBackend {
         final ScenarioCommand command,
         final BsonDocument responseBody
     ) {
-        final boolean countCommand = "count".equals(command.commandName());
-        final boolean countDocumentsCommand = "countDocuments".equals(command.commandName());
         if ("distinct".equals(command.commandName())) {
             final BsonValue valuesValue = responseBody.get("values");
             if (valuesValue != null && valuesValue.isArray()) {
@@ -641,38 +639,31 @@ public final class RealMongodBackend implements DifferentialBackend {
             return responseBody;
         }
 
-        if (!countCommand && !countDocumentsCommand) {
+        if (!"countDocuments".equals(command.commandName()) || responseBody.containsKey("n")) {
             return responseBody;
         }
-        if (!responseBody.containsKey("n") || responseBody.containsKey("count")) {
-            if (countCommand) {
-                return responseBody;
-            }
-            final BsonValue cursorValue = responseBody.get("cursor");
-            if (cursorValue == null || !cursorValue.isDocument()) {
-                return responseBody;
-            }
-            final BsonValue firstBatchValue = cursorValue.asDocument().get("firstBatch");
-            if (firstBatchValue == null || !firstBatchValue.isArray()) {
-                return responseBody;
-            }
-            final BsonArray firstBatch = firstBatchValue.asArray();
-            long count = 0L;
-            if (!firstBatch.isEmpty()) {
-                final BsonValue first = firstBatch.get(0);
-                if (first != null && first.isDocument()) {
-                    final BsonValue nValue = first.asDocument().get("n");
-                    if (nValue != null && nValue.isNumber()) {
-                        count = nValue.asNumber().longValue();
-                    }
+        final BsonValue cursorValue = responseBody.get("cursor");
+        if (cursorValue == null || !cursorValue.isDocument()) {
+            return responseBody;
+        }
+        final BsonValue firstBatchValue = cursorValue.asDocument().get("firstBatch");
+        if (firstBatchValue == null || !firstBatchValue.isArray()) {
+            return responseBody;
+        }
+        final BsonArray firstBatch = firstBatchValue.asArray();
+        long count = 0L;
+        if (!firstBatch.isEmpty()) {
+            final BsonValue first = firstBatch.get(0);
+            if (first != null && first.isDocument()) {
+                final BsonValue nValue = first.asDocument().get("n");
+                if (nValue != null && nValue.isNumber()) {
+                    count = nValue.asNumber().longValue();
                 }
             }
-            return new BsonDocument()
-                .append("n", new BsonInt64(count))
-                .append("count", new BsonInt64(count))
-                .append("ok", responseBody.get("ok"));
         }
-        return responseBody.clone().append("count", responseBody.get("n"));
+        return new BsonDocument()
+            .append("n", new BsonInt64(count))
+            .append("ok", responseBody.get("ok"));
     }
 
     private static BsonArray normalizeDistinctValues(final BsonArray values) {

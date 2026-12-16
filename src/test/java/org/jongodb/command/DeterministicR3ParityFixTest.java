@@ -15,10 +15,9 @@ final class DeterministicR3ParityFixTest {
         final BsonDocument response = dispatcher.dispatch(BsonDocument.parse(
                 "{\"insert\":\"users\",\"$db\":\"app\",\"documents\":[{\"_id\":{\"$a\":1},\"name\":\"bad\"}]}"));
 
-        assertEquals(0.0, response.get("ok").asNumber().doubleValue());
-        assertEquals(52, response.getInt32("code").getValue());
-        assertEquals("DollarPrefixedFieldName", response.getString("codeName").getValue());
-        assertTrue(response.getString("errmsg")
+        final BsonDocument error = response.getArray("writeErrors").get(0).asDocument();
+        assertEquals(52, error.getInt32("code").getValue());
+        assertTrue(error.getString("errmsg")
                 .getValue()
                 .contains("_id fields may not contain '$'-prefixed fields: $a is not valid for storage"));
     }
@@ -30,12 +29,11 @@ final class DeterministicR3ParityFixTest {
         final BsonDocument response = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"$db\":\"app\",\"updates\":[{\"q\":{},\"u\":{\"name\":\"replacement\"},\"multi\":true}]}"));
 
-        assertEquals(0.0, response.get("ok").asNumber().doubleValue());
-        assertEquals(9, response.getInt32("code").getValue());
-        assertEquals("FailedToParse", response.getString("codeName").getValue());
+        final BsonDocument error = response.getArray("writeErrors").get(0).asDocument();
+        assertEquals(9, error.getInt32("code").getValue());
         assertEquals(
                 "multi update is not supported for replacement-style update",
-                response.getString("errmsg").getValue());
+                error.getString("errmsg").getValue());
     }
 
     @Test

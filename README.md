@@ -270,7 +270,7 @@ This is an uncontrolled before/after from one team, quoted as recorded. The cont
 
 Keep Testcontainers or a real `mongod` for tests where:
 - the collection is large (thousands of documents and up) or the test asserts on query plans, index usage, or performance
-- the feature is outside the supported subset: unsupported query, aggregation, or update operators, unordered `bulkWrite`, full collation or TTL semantics, text and geospatial queries, authentication
+- the feature is outside the supported subset: unsupported query, aggregation, or update operators, full collation or TTL semantics, text and geospatial queries, authentication
 - the behaviour depends on a real deployment: multi-node replica sets, elections, replication lag, sharding, retry behaviour under real network faults
 - the test exists to prove parity with the MongoDB version you run in production (`jongodb` reports itself as `8.0.0-jongodb`; it does not track server releases)
 - a result that differs from real MongoDB would be expensive to miss; `jongodb` rejects unsupported operations explicitly, but supported paths can still differ in ordering, error text, or edge cases
@@ -326,7 +326,6 @@ Details:
 - indexes enforce constraints (unique, sparse, partial, TTL) but are never used to plan queries: every read is a collection scan, so query time grows with collection size (see the 20,000-document row in the measurements above)
 - collation and TTL runtime semantics are subset-only, not full server parity
 - update operators outside the set listed in `docs/COMPATIBILITY.md` are rejected
-- `bulkWrite` is ordered-only
 - no multi-node replica-set or sharded topology semantics
 - data lives on the test JVM heap; there is no storage engine (state can be exported and reloaded as a snapshot) and no authentication
 

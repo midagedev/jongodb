@@ -201,7 +201,6 @@ class CommandDispatcherE2ETest {
 
         assertEquals(1.0, response.get("ok").asNumber().doubleValue());
         assertEquals(3L, response.getInt64("n").getValue());
-        assertEquals(3L, response.getInt64("count").getValue());
         assertEquals("app", store.lastFindDatabase);
         assertEquals("users", store.lastFindCollection);
         assertEquals(
@@ -254,7 +253,6 @@ class CommandDispatcherE2ETest {
 
         assertEquals(1.0, response.get("ok").asNumber().doubleValue());
         assertEquals(1L, response.getInt64("n").getValue());
-        assertEquals(1L, response.getInt64("count").getValue());
         assertEquals("member", store.lastFindFilter.getString("role").getValue());
 
         final BsonDocument mixedCase = dispatcher.dispatch(BsonDocument.parse(
@@ -275,13 +273,11 @@ class CommandDispatcherE2ETest {
                 "{\"count\":\"users\",\"$db\":\"app\",\"query\":{},\"skip\":{\"$numberLong\":\"2147483648\"}}"));
         assertEquals(1.0, hugeSkipResponse.get("ok").asNumber().doubleValue());
         assertEquals(0L, hugeSkipResponse.getInt64("n").getValue());
-        assertEquals(0L, hugeSkipResponse.getInt64("count").getValue());
 
         final BsonDocument hugeLimitResponse = dispatcher.dispatch(BsonDocument.parse(
                 "{\"count\":\"users\",\"$db\":\"app\",\"query\":{},\"skip\":1,\"limit\":{\"$numberLong\":\"9223372036854775807\"}}"));
         assertEquals(1.0, hugeLimitResponse.get("ok").asNumber().doubleValue());
         assertEquals(2L, hugeLimitResponse.getInt64("n").getValue());
-        assertEquals(2L, hugeLimitResponse.getInt64("count").getValue());
     }
 
     @Test
@@ -738,7 +734,6 @@ class CommandDispatcherE2ETest {
         assertNotNull(index);
         assertEquals(2, index.getInt32("v").getValue());
         assertEquals("email_1", index.getString("name").getValue());
-        assertEquals("app.users", index.getString("ns").getValue());
         assertEquals(1, index.getDocument("key").getInt32("email").getValue());
         assertEquals(true, index.getBoolean("unique").getValue());
         assertEquals(true, index.getBoolean("sparse").getValue());
@@ -749,7 +744,7 @@ class CommandDispatcherE2ETest {
                         .getBoolean("$exists")
                         .getValue());
         assertEquals("en", index.getDocument("collation").getString("locale").getValue());
-        assertEquals(3600L, index.getInt64("expireAfterSeconds").getValue());
+        assertEquals(3600, index.getInt32("expireAfterSeconds").getValue());
     }
 
     @Test
@@ -800,9 +795,6 @@ class CommandDispatcherE2ETest {
         assertEquals(1.0, duplicateInsert.get("ok").asNumber().doubleValue());
         assertEquals(0, duplicateInsert.getInt32("n").getValue());
         assertEquals(11000, duplicateInsert.getArray("writeErrors").get(0).asDocument().getInt32("code").getValue());
-        assertEquals(
-                "DuplicateKey",
-                duplicateInsert.getArray("writeErrors").get(0).asDocument().getString("codeName").getValue());
 
         final BsonDocument findResponse =
                 dispatcher.dispatch(BsonDocument.parse("{\"find\":\"users\",\"$db\":\"app\",\"filter\":{}}"));
@@ -820,7 +812,7 @@ class CommandDispatcherE2ETest {
 
         final BsonDocument duplicateUpdate = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"$db\":\"app\",\"updates\":[{\"q\":{\"_id\":2},\"u\":{\"$set\":{\"email\":\"ada@example.com\"}}}]}"));
-        assertDuplicateKeyError(duplicateUpdate);
+        assertWriteError(duplicateUpdate, 11000);
 
         final BsonDocument secondDocResponse = dispatcher.dispatch(
                 BsonDocument.parse("{\"find\":\"users\",\"$db\":\"app\",\"filter\":{\"_id\":2}}"));
@@ -1570,7 +1562,7 @@ class CommandDispatcherE2ETest {
 
         final BsonDocument badValueResponse = dispatcher.dispatch(
                 BsonDocument.parse("{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{}}]}"));
-        assertCommandError(badValueResponse, "BadValue");
+        assertWriteError(badValueResponse, 2);
 
         final BsonDocument arrayFiltersTypeMismatch = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$set\":{\"a\":1}},\"arrayFilters\":{}}]}"));
@@ -1582,15 +1574,15 @@ class CommandDispatcherE2ETest {
 
         final BsonDocument missingArrayFilterBinding = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$set\":{\"items.$[e].qty\":1}},\"arrayFilters\":[{\"x.qty\":{\"$gte\":2}}]}]}"));
-        assertCommandError(missingArrayFilterBinding, "BadValue");
+        assertWriteError(missingArrayFilterBinding, 2);
 
         final BsonDocument arrayFilterWithUnsupportedOperator = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$inc\":{\"items.$[e].qty\":1}},\"arrayFilters\":[{\"e.qty\":{\"$gte\":2}}]}]}"));
-        assertCommandError(arrayFilterWithUnsupportedOperator, "BadValue");
+        assertWriteError(arrayFilterWithUnsupportedOperator, 2);
 
         final BsonDocument unsupportedPipelineStage = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":[{\"$match\":{\"x\":1}}]}]}"));
-        assertCommandError(unsupportedPipelineStage, "BadValue");
+        assertWriteError(unsupportedPipelineStage, 2);
 
         final BsonDocument pipelineExpressionSupported = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":[{\"$set\":{\"a\":\"$other\"}}]}]}"));
@@ -1598,19 +1590,19 @@ class CommandDispatcherE2ETest {
 
         final BsonDocument unsupportedPositionalPath = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$set\":{\"items.$.qty\":1}}}]}"));
-        assertCommandError(unsupportedPositionalPath, "BadValue");
+        assertWriteError(unsupportedPositionalPath, 2);
 
         final BsonDocument conflictingUpdatePaths = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$set\":{\"stats\":1},\"$max\":{\"stats.maximum\":2}}}]}"));
-        assertCommandError(conflictingUpdatePaths, "BadValue");
+        assertWriteError(conflictingUpdatePaths, 2);
 
         final BsonDocument setOnInsertTypeMismatch = dispatcher.dispatch(
                 BsonDocument.parse("{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$setOnInsert\":1}}]}"));
-        assertCommandError(setOnInsertTypeMismatch, "TypeMismatch");
+        assertWriteError(setOnInsertTypeMismatch, 14);
 
         final BsonDocument replacementMultiTrue = dispatcher.dispatch(
                 BsonDocument.parse("{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"name\":\"a\"},\"multi\":true}]}"));
-        assertCommandError(replacementMultiTrue, 9, "FailedToParse");
+        assertWriteError(replacementMultiTrue, 9);
     }
 
     @Test
@@ -1624,7 +1616,7 @@ class CommandDispatcherE2ETest {
 
         final BsonDocument badValueResponse = dispatcher.dispatch(
                 BsonDocument.parse("{\"delete\":\"users\",\"deletes\":[{\"q\":{},\"limit\":2}]}"));
-        assertCommandError(badValueResponse, "BadValue");
+        assertCommandError(badValueResponse, 9, "FailedToParse");
     }
 
     @Test
@@ -2218,6 +2210,12 @@ class CommandDispatcherE2ETest {
         final BsonDocument commitWithReadPreference = dispatcher.dispatch(BsonDocument.parse(
                 "{\"commitTransaction\":1,\"$db\":\"app\",\"lsid\":{\"id\":\"session-2\"},\"txnNumber\":1,\"autocommit\":false,\"readPreference\":{\"mode\":\"primary\"}}"));
         assertCommandError(commitWithReadPreference, "BadValue");
+    }
+
+    private static void assertWriteError(final BsonDocument response, final int code) {
+        assertEquals(1.0, response.get("ok").asNumber().doubleValue(), response::toJson);
+        assertEquals(0, response.getInt32("n").getValue());
+        assertEquals(code, response.getArray("writeErrors").get(0).asDocument().getInt32("code").getValue(), response::toJson);
     }
 
     private static void assertCommandError(final BsonDocument response, final String codeName) {

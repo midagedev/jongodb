@@ -9,8 +9,6 @@ import org.bson.BsonDouble;
 import org.bson.BsonInt32;
 import org.bson.BsonString;
 import org.bson.BsonValue;
-import org.jongodb.engine.DocumentValidationException;
-import org.jongodb.engine.DuplicateKeyException;
 
 public final class UpdateCommandHandler implements CommandHandler {
     private static final Set<String> SUPPORTED_OPERATORS =
@@ -57,10 +55,10 @@ public final class UpdateCommandHandler implements CommandHandler {
 
         final BsonArray updatesArray = updatesValue.asArray();
         if (updatesArray.isEmpty()) {
-            return CommandErrors.badValue("updates must not be empty");
+            return CommandErrors.invalidLength("Write batch sizes must be between 1 and 100000. Got 0 operations.");
         }
 
-        final List<CommandStore.UpdateRequest> updates = new ArrayList<>(updatesArray.size());
+        final List<Statement> statements = new ArrayList<>(updatesArray.size());
         for (final BsonValue value : updatesArray) {
             if (!value.isDocument()) {
                 return CommandErrors.typeMismatch("all entries in updates must be BSON documents");
@@ -83,7 +81,8 @@ public final class UpdateCommandHandler implements CommandHandler {
             } else if (updateValue.isArray()) {
                 final UpdatePipelineSubset.ParseResult parsedPipeline = UpdatePipelineSubset.parse(updateValue.asArray());
                 if (parsedPipeline.error() != null) {
-                    return parsedPipeline.error();
+                    statements.add(Statement.invalid(parsedPipeline.error()));
+                    continue;
                 }
                 updateDocument = null;
                 updatePipeline = parsedPipeline.updatePipeline();
@@ -126,21 +125,30 @@ public final class UpdateCommandHandler implements CommandHandler {
                 return parsedArrayFilters.error();
             }
             if (updatePipeline != null && !parsedArrayFilters.parsed().isEmpty()) {
-                return CommandErrors.badValue("arrayFilters is not allowed with pipeline updates");
+                statements.add(Statement.invalid(
+                        CommandErrors.failedToParse("arrayFilters may not be specified for pipeline-style updates")));
+                continue;
             }
 
             if (updateDocument != null) {
                 final BsonDocument updateValidationError =
                         validateUpdateDocument(updateDocument, multi, parsedArrayFilters.parsed());
                 if (updateValidationError != null) {
-                    return updateValidationError;
+                    statements.add(Statement.invalid(updateValidationError));
+                    continue;
                 }
             }
 
-            updates.add(updatePipeline == null
+            statements.add(Statement.valid(updatePipeline == null
                     ? new CommandStore.UpdateRequest(
                             query, updateDocument, multi, upsert, parsedArrayFilters.parsed().filters())
-                    : new CommandStore.UpdateRequest(query, updatePipeline, multi, upsert));
+                    : new CommandStore.UpdateRequest(query, updatePipeline, multi, upsert)));
+        }
+
+        for (final Statement statement : statements) {
+            if (statement.error() != null && CommandErrors.isUnsupported(statement.error())) {
+                return statement.error();
+            }
         }
 
         final boolean ordered = !command.containsKey("ordered") || command.getBoolean("ordered").getValue();
@@ -149,11 +157,12 @@ public final class UpdateCommandHandler implements CommandHandler {
         int modifiedCount = 0;
         final BsonArray upserted = new BsonArray();
         final BsonArray writeErrors = new BsonArray();
-        try {
-            for (int index = 0; index < updates.size() && (writeErrors.isEmpty() || !ordered); index++) {
+        for (int index = 0; index < statements.size() && (writeErrors.isEmpty() || !ordered); index++) {
+            BsonDocument error = statements.get(index).error();
+            if (error == null) {
                 try {
                     final CommandStore.UpdateResult result =
-                            target.update(database, collection, List.of(updates.get(index)));
+                            target.update(database, collection, List.of(statements.get(index).request()));
                     matchedCount += result.matchedCount();
                     modifiedCount += result.modifiedCount();
                     for (final CommandStore.Upserted upsertedEntry : result.upserted()) {
@@ -161,14 +170,15 @@ public final class UpdateCommandHandler implements CommandHandler {
                                 .append("index", new BsonInt32(index))
                                 .append("_id", upsertedEntry.id()));
                     }
-                } catch (final DocumentValidationException exception) {
-                    writeErrors.add(CommandErrors.documentValidationWriteError(index, exception));
+                    continue;
+                } catch (final RuntimeException exception) {
+                    error = CommandExceptionMapper.fromWriteFailure(exception);
+                    if (CommandErrors.isUnsupported(error)) {
+                        return error;
+                    }
                 }
             }
-        } catch (final DuplicateKeyException exception) {
-            return CommandErrors.duplicateKey(exception.getMessage());
-        } catch (final IllegalArgumentException exception) {
-            return CommandExceptionMapper.fromIllegalArgument(exception);
+            writeErrors.add(CommandErrors.writeError(index, error));
         }
 
         final BsonDocument response = new BsonDocument()
@@ -183,6 +193,17 @@ public final class UpdateCommandHandler implements CommandHandler {
         }
 
         return response.append("ok", new BsonDouble(1.0));
+    }
+
+    /** One entry of {@code updates}: either a request to run or the error its own content causes. */
+    private record Statement(CommandStore.UpdateRequest request, BsonDocument error) {
+        static Statement valid(final CommandStore.UpdateRequest request) {
+            return new Statement(request, null);
+        }
+
+        static Statement invalid(final BsonDocument error) {
+            return new Statement(null, error);
+        }
     }
 
     private static BsonDocument validateUpdateDocument(

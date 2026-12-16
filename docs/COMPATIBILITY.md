@@ -18,19 +18,19 @@ Certification context:
 | `ping` | Supported | Returns `{ok: 1}` |
 | `buildInfo` | Partial | Stable subset of fields |
 | `getParameter` | Partial | Only selected parameters |
-| `insert` | Partial | Single/batch insert, ordered and unordered (`ordered=false`); duplicate keys return `ok: 1` with `writeErrors` (ordered stops at the first, unordered continues). `writeErrors` carry no `keyPattern`/`keyValue` |
+| `insert` | Partial | Single/batch insert, ordered and unordered (`ordered=false`); duplicate keys, invalid `_id` values, and rejected documents return `ok: 1` with `writeErrors` (ordered stops at the first, unordered continues). `writeErrors` carry no `keyPattern`/`keyValue` |
 | `find` | Partial | Core filter support; projection (inclusion, exclusion, dotted paths, `$slice`, `$elemMatch`, positional `$`, computed fields; mixed modes fail with 31254/31253); sort ranks null and missing equally and orders arrays by their min (ascending) or max (descending) element; collation subset (`locale`/`strength`/`caseLevel`) applied to query + sort; `hint` must name an existing index and sets the order when there is no `sort`, `min`/`max` bound the hinted index; `returnKey`/`showRecordId` are rejected |
 | `aggregate` | Partial | Tier-1/Tier-2 subset plus minimal `$graphLookup`; collation subset applied to `$match`/`$sort`/`$sortByCount` |
 | `getMore` | Supported | Cursor paging; `$changeStream` cursors await new events up to `maxTimeMS` (default 1s) |
 | `killCursors` | Supported | Cursor cancellation |
 | `createIndexes` | Partial | Key metadata accepted; an identical spec is a no-op, a conflicting spec fails with `IndexOptionsConflict` (85) or `IndexKeySpecsConflict` (86); runtime semantics partial |
-| `listIndexes` | Partial | Metadata round-trip |
+| `listIndexes` | Partial | Key, `unique`, `sparse`, `partialFilterExpression`, `collation` with defaults, and `expireAfterSeconds`; `hidden`, text weights, and 2dsphere versions are not reported. A missing collection fails with `NamespaceNotFound` (26) |
 | `listCollections` | Partial | Cursor-shaped collection metadata subset for fixture discovery; `options` reports the validation options |
-| `drop` | Partial | Collection cleanup subset with deterministic `NamespaceNotFound` error |
+| `drop` | Partial | A missing collection is not an error, as on MongoDB 7.0 |
 | `dropDatabase` | Partial | Database-scoped cleanup subset |
-| `update` | Partial | Supports the operator set listed under Update Semantics (including array operators `$push`/`$pull`/`$pullAll`/`$pop`); aggregation-pipeline updates support MongoDB's update-stage allowlist with the expression subset below |
-| `delete` | Supported | `limit` 0/1 behavior |
-| `bulkWrite` | Partial | Ordered mode only (`ordered=true`); supports `insertOne/updateOne/updateMany/deleteOne/deleteMany/replaceOne` and stops on first write error |
+| `update` | Partial | Failing statements are reported in `writeErrors`; ordered stops at the first, unordered continues. Supports the operator set listed under Update Semantics (including array operators `$push`/`$pull`/`$pullAll`/`$pop`); aggregation-pipeline updates support MongoDB's update-stage allowlist with the expression subset below |
+| `delete` | Supported | `limit` 0/1; failing statements are reported in `writeErrors` |
+| `bulkWrite` | Partial | The command, not the driver's `MongoCollection.bulkWrite`, which sends `insert`/`update`/`delete` and works in both modes. Ordered mode only (`ordered=true`); supports `insertOne/updateOne/updateMany/deleteOne/deleteMany/replaceOne` and stops on first write error |
 | `clientBulkWrite` | Partial | UTF importer subset rewrites ordered single-namespace models to `bulkWrite`; mixed namespaces, `ordered=false`, and `verboseResults=true` are deterministic unsupported paths |
 | `count` | Partial | Alias path routed through `countDocuments` semantics in the test-backend profile |
 | `countDocuments` | Partial | Filter + skip/limit + hint/readConcern; collation subset applied to filter comparison |
@@ -41,7 +41,7 @@ Certification context:
 | `findOneAndReplace` | Partial | Rewrites to `findAndModify`; replacement updates only; supports projection include/exclude subset (including `_id` override) |
 | `commitTransaction`, `abortTransaction` | Supported | Session/txn envelope supported |
 | `listDatabases` | Partial | `databases`/`totalSize`/`nameOnly`; `filter` is top-level equality only; `sizeOnDisk` is the logical BSON size (no disk); admin/local/config are not synthesized |
-| `create` | Partial | Explicit creation, `NamespaceExists` (48) on duplicates. `validator`, `validationLevel`, and `validationAction` are stored and enforced (see Document Validation). Ignored options: `storageEngine`, `indexOptionDefaults`, `autoIndexId`, `changeStreamPreAndPostImages`, `recordPreImages`. Rejected (`NotImplemented`): `capped`/`size`/`max`, `timeseries`, `clusteredIndex`, `viewOn`/`pipeline`, `collation`, `encryptedFields`, `expireAfterSeconds` |
+| `create` | Partial | Explicit creation, `NamespaceExists` (48) when the collection exists with other options. `validator`, `validationLevel`, and `validationAction` are stored and enforced (see Document Validation). Ignored options: `storageEngine`, `indexOptionDefaults`, `autoIndexId`, `changeStreamPreAndPostImages`, `recordPreImages`. Rejected (`NotImplemented`): `capped`/`size`/`max`, `timeseries`, `clusteredIndex`, `viewOn`/`pipeline`, `collation`, `encryptedFields`, `expireAfterSeconds` |
 | `dropIndexes` | Supported | `index` as name, `"*"`, name array, or key document; `_id_` rejected (`InvalidOptions`); unknown index `IndexNotFound` (27) |
 | `renameCollection` | Partial | `dropTarget` and cross-database moves; `NamespaceExists`/`NamespaceNotFound`; open change streams do not see the rename |
 | `collMod` | Partial | `index.{name\|keyPattern}.expireAfterSeconds` changes TTL behaviour immediately (integer or `"off"`; index must already be TTL). `validator`, `validationLevel`, and `validationAction` change document validation. `index.hidden`, `changeStreamPreAndPostImages`, `recordPreImages` are accepted and ignored; every other option is rejected (`NotImplemented`) |

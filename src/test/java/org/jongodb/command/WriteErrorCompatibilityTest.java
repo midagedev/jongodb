@@ -252,6 +252,10 @@ class WriteErrorCompatibilityTest {
     private static List<String> indexNames(final CommandDispatcher dispatcher, final String collection) {
         final BsonDocument response = dispatcher.dispatch(BsonDocument.parse(
                 "{\"listIndexes\":\"" + collection + "\",\"$db\":\"app\"}"));
+        if (response.getNumber("ok").doubleValue() == 0.0) {
+            assertCommandError(response, 26, "NamespaceNotFound");
+            return List.of();
+        }
         final List<String> names = new ArrayList<>();
         for (final BsonValue value : response.getDocument("cursor").getArray("firstBatch")) {
             names.add(value.asDocument().getString("name").getValue());

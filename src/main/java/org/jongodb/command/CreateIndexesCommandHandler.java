@@ -126,12 +126,15 @@ public final class CreateIndexesCommandHandler implements CommandHandler {
         }
 
         final BsonDocument response = new BsonDocument()
-                .append(
-                        "createdCollectionAutomatically",
-                        BsonBoolean.valueOf(result.createdCollectionAutomatically()))
                 .append("numIndexesBefore", new BsonInt32(result.numIndexesBefore()))
-                .append("numIndexesAfter", new BsonInt32(result.numIndexesAfter()))
-                .append("ok", new BsonDouble(1.0));
+                .append("numIndexesAfter", new BsonInt32(result.numIndexesAfter()));
+        if (result.numIndexesBefore() == result.numIndexesAfter()) {
+            response.append("note", new BsonString("all indexes already exist"));
+        } else {
+            response.append(
+                    "createdCollectionAutomatically", BsonBoolean.valueOf(result.createdCollectionAutomatically()));
+        }
+        response.append("ok", new BsonDouble(1.0));
         final BsonValue commitQuorum = command.get("commitQuorum");
         response.append(
                 "commitQuorum",

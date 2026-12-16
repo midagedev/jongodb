@@ -206,7 +206,7 @@ class RealMongodBackendTest {
     }
 
     @Test
-    void normalizeResponseForComparisonAddsCountAliasForCountCommand() throws Exception {
+    void normalizeResponseForComparisonKeepsTheCountResponse() throws Exception {
         final Method method = RealMongodBackend.class.getDeclaredMethod(
                 "normalizeResponseForComparison",
                 ScenarioCommand.class,
@@ -219,8 +219,7 @@ class RealMongodBackendTest {
                 .append("ok", new BsonInt32(1));
 
         final BsonDocument normalized = (BsonDocument) method.invoke(null, command, response);
-        assertEquals(3L, normalized.getInt64("n").getValue());
-        assertEquals(3L, normalized.getInt64("count").getValue());
+        assertEquals(response, normalized);
     }
 
     private static MongoClient mongoClientProxy(MongoDatabase database) {

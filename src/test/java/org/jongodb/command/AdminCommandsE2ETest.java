@@ -88,6 +88,7 @@ class AdminCommandsE2ETest {
     @Test
     void createRejectsDuplicatesAndSemanticOptions() {
         assertOk(run("{\"create\":\"c\",\"$db\":\"app\",\"validator\":{\"a\":1},\"capped\":false}"));
+        assertOk(run("{\"create\":\"c\",\"$db\":\"app\",\"validator\":{\"a\":1}}"));
         assertError(run("{\"create\":\"c\",\"$db\":\"app\"}"), "NamespaceExists");
         assertEquals(48, run("{\"create\":\"c\",\"$db\":\"app\"}").getInt32("code").getValue());
         assertError(run("{\"create\":\"cap\",\"$db\":\"app\",\"capped\":true,\"size\":100}"), "NotImplemented");

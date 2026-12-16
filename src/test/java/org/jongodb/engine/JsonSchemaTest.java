@@ -66,8 +66,8 @@ class JsonSchemaTest {
         "{dependencies: {a: ['b', 'b']}}            | 9     | array 'a' in $jsonSchema keyword 'dependencies' contains duplicate element: b",
     })
     void rejectsMalformedSchemasWithServerCodes(final String schema, final int code, final String message) {
-        final InvalidQueryException error = assertThrows(
-                InvalidQueryException.class, () -> JsonSchema.parse(Document.parse(schema.replace("$ref", "'$ref'"))));
+        final ServerErrorException error = assertThrows(
+                ServerErrorException.class, () -> JsonSchema.parse(Document.parse(schema.replace("$ref", "'$ref'"))));
         assertEquals(message, error.getMessage());
         assertEquals(code, error.code());
     }

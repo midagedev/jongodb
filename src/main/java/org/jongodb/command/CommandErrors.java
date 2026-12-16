@@ -36,6 +36,8 @@ final class CommandErrors {
     private static final int CODE_ILLEGAL_OPERATION = 20;
     private static final int CODE_INVALID_OPTIONS = 72;
     private static final int CODE_DOCUMENT_VALIDATION_FAILURE = 121;
+    private static final int CODE_INVALID_LENGTH = 16;
+    private static final int CODE_INVALID_ID_FIELD = 53;
 
     private CommandErrors() {}
 
@@ -155,20 +157,38 @@ final class CommandErrors {
 
     /** {@code context} is the prefix the server puts before the message of commands that do not report writeErrors. */
     static BsonDocument documentValidationFailure(final String context, final DocumentValidationException exception) {
-        return error(
-                        context + " :: caused by :: " + exception.getMessage(),
-                        CODE_DOCUMENT_VALIDATION_FAILURE,
-                        "DocumentValidationFailure")
+        final BsonDocument failure = documentValidationFailure(exception);
+        return failure.append("errmsg", new BsonString(context + " :: caused by :: " + exception.getMessage()));
+    }
+
+    /** Turns a command error into an entry of {@code writeErrors}; the server sends no codeName there. */
+    static BsonDocument writeError(final int index, final BsonDocument error) {
+        final BsonDocument entry = new BsonDocument()
+                .append("index", new BsonInt32(index))
+                .append("code", error.get("code"))
+                .append("errmsg", error.get("errmsg"));
+        if (error.containsKey("errInfo")) {
+            entry.append("errInfo", error.get("errInfo"));
+        }
+        return entry;
+    }
+
+    /** An unsupported feature fails the whole command, so that it cannot be mistaken for a data error. */
+    static boolean isUnsupported(final BsonDocument error) {
+        return error.getInt32("code").getValue() == CODE_NOT_IMPLEMENTED;
+    }
+
+    static BsonDocument documentValidationFailure(final DocumentValidationException exception) {
+        return error(exception.getMessage(), CODE_DOCUMENT_VALIDATION_FAILURE, "DocumentValidationFailure")
                 .append("errInfo", EngineBackedCommandStore.toBsonDocument(exception.errInfo()));
     }
 
-    /** Entry of {@code writeErrors}; the server sends no codeName there. */
-    static BsonDocument documentValidationWriteError(final int index, final DocumentValidationException exception) {
-        return new BsonDocument()
-                .append("index", new BsonInt32(index))
-                .append("code", new BsonInt32(CODE_DOCUMENT_VALIDATION_FAILURE))
-                .append("errmsg", new BsonString(exception.getMessage()))
-                .append("errInfo", EngineBackedCommandStore.toBsonDocument(exception.errInfo()));
+    static BsonDocument invalidLength(final String message) {
+        return error(message, CODE_INVALID_LENGTH, "InvalidLength");
+    }
+
+    static BsonDocument invalidIdField(final String message) {
+        return error(message, CODE_INVALID_ID_FIELD, "InvalidIdField");
     }
 
     private static String typeName(final BsonType type) {

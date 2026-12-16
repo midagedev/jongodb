@@ -23,13 +23,18 @@ final class AdminCommandsTcpTest {
                 final MongoDatabase app = client.getDatabase("app");
 
                 app.createCollection("made");
+                app.createCollection("made");
                 app.getCollection("c").insertOne(new Document("_id", 1).append("a", 1));
                 app.getCollection("c").createIndex(Indexes.ascending("a"));
                 final List<String> databases = client.listDatabaseNames().into(new ArrayList<>());
                 assertEquals(List.of("app"), databases);
 
                 final MongoCommandException exists =
-                        org.junit.jupiter.api.Assertions.assertThrows(MongoCommandException.class, () -> app.createCollection("made"));
+                        org.junit.jupiter.api.Assertions.assertThrows(MongoCommandException.class, () -> app.createCollection(
+                                "made",
+                                new com.mongodb.client.model.CreateCollectionOptions()
+                                        .validationOptions(new com.mongodb.client.model.ValidationOptions()
+                                                .validator(new Document("a", 1)))));
                 assertEquals(48, exists.getErrorCode());
 
                 app.getCollection("c").dropIndex("a_1");
