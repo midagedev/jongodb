@@ -466,6 +466,32 @@ class QueryMatcherTest {
     }
 
     @Test
+    void exprUsesTheAggregationExpressionEvaluator() {
+        final Document document = Document.parse(
+                "{tags: ['a', 'b'], items: [{qty: 1}, {qty: 5}], limit: 2, name: '', status: 'OPEN'}");
+
+        assertTrue(QueryMatcher.matches(document, Document.parse("{$expr: {$in: ['b', '$tags']}}")));
+        assertFalse(QueryMatcher.matches(document, Document.parse("{$expr: {$in: ['z', '$tags']}}")));
+        assertTrue(QueryMatcher.matches(document, Document.parse("{$expr: {$eq: [{$size: '$tags'}, '$limit']}}")));
+        assertTrue(QueryMatcher.matches(document, Document.parse("{$expr: {$eq: [{$arrayElemAt: ['$tags', -1]}, 'b']}}")));
+        assertTrue(QueryMatcher.matches(
+                document, Document.parse("{$expr: {$gt: [{$size: {$filter: {input: '$items', cond: {$gte: ['$$this.qty', 5]}}}}, 0]}}")));
+        assertTrue(QueryMatcher.matches(document, Document.parse("{$expr: {$gt: [{$sum: '$items.qty'}, 5]}}")));
+        assertTrue(QueryMatcher.matches(
+                document, Document.parse("{$expr: {$let: {vars: {s: '$status'}, in: {$in: ['$$s', ['OPEN', 'HELD']]}}}}")));
+        // Comparisons follow BSON type order: any string sorts above any number.
+        assertTrue(QueryMatcher.matches(document, Document.parse("{$expr: {$gt: ['$status', 100]}}")));
+        // A missing field compares as null, which sorts below numbers.
+        assertTrue(QueryMatcher.matches(document, Document.parse("{$expr: {$lt: ['$absent', 0]}}")));
+        // Aggregation truthiness: an empty string is true.
+        assertTrue(QueryMatcher.matches(document, Document.parse("{$expr: '$name'}")));
+        assertFalse(QueryMatcher.matches(document, Document.parse("{$expr: '$absent'}")));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> QueryMatcher.matches(document, Document.parse("{$expr: {$in: ['a', '$absent']}}")));
+    }
+
+    @Test
     void supportsCollationSubsetForStringEqualityAndComparison() {
         final Document document = new Document("name", "Alpha").append("city", "ä");
         final Document uppercaseDocument = new Document("name", "ALPHA");

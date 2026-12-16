@@ -4,7 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Aggregation expression variables: `$let`, `$map`, `$filter` (`limit`), and `$reduce` bind `$$this`, `$$value`, and named variables in nested scopes; `$$REMOVE` omits a field and `$$ROOT.x`/`$$CURRENT.x` paths resolve. An undefined variable fails with `Use of undefined variable`.
+- Aggregation array and set expressions: `$arrayElemAt`, `$first`, `$last`, `$in`, `$indexOfArray`, `$slice`, `$reverseArray`, `$concatArrays`, `$isArray`, `$range`, `$zip`, `$arrayToObject`, `$objectToArray`, `$anyElementTrue`, `$allElementsTrue`, `$sortArray`, `$setUnion`, `$setIntersection`, `$setDifference`, `$setEquals`, `$setIsSubset`, and `$switch`.
+- Aggregation arithmetic and conversion expressions: `$abs`, `$ceil`, `$floor`, `$round`, `$trunc`, `$mod`, `$pow`, `$sqrt`, `$exp`, `$ln`, `$log`, `$log10`, array forms of `$sum`/`$avg`/`$stdDevPop`/`$stdDevSamp`, `$toInt`, `$toLong`, `$toDouble`, `$toDecimal`, `$toBool`, `$toObjectId`, `$toDate`, `$convert`, and `$isNumber`.
+- Aggregation string, date, and object expressions: `$regexMatch`, `$regexFind`, `$regexFindAll`, `$replaceOne`, `$replaceAll`, `$ltrim`, `$rtrim`, `$indexOfCP`, `$indexOfBytes`, `$strcasecmp`, `$substr`, `$substrBytes`, `$strLenBytes`, `$dateAdd`, `$dateSubtract`, `$dateDiff`, `$dateFromString`, `$dateFromParts`, `$dateToParts`, `$getField`, `$setField`, and `$unsetField`.
+- `$group` accumulators `$count`, `$stdDevPop`, and `$stdDevSamp`.
+
 ### Changed
+- `$expr` in queries evaluates with the aggregation expression evaluator, so every supported aggregation expression works in `find`, `$match`, and `$lookup` pipelines. Comparisons now follow BSON type order (`{$gt: ["$name", 100]}` is true for a string) and an empty string is truthy, as on the server; unsupported operators report `aggregation.expression.<op>` instead of `query.expr_operator.<op>`.
+- Aggregation field paths traverse arrays: `$items.price` over an array of documents yields the array of each element's `price` instead of nothing.
 - Default local project version moved to `0.1.13-SNAPSHOT`.
 
 ### Fixed

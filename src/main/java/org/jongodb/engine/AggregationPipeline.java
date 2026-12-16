@@ -321,6 +321,9 @@ public final class AggregationPipeline {
                 case "$maxN" -> GroupAccumulatorOperator.MAX_N;
                 case "$topN" -> GroupAccumulatorOperator.TOP_N;
                 case "$bottomN" -> GroupAccumulatorOperator.BOTTOM_N;
+                case "$count" -> GroupAccumulatorOperator.COUNT;
+                case "$stdDevPop" -> GroupAccumulatorOperator.STD_DEV_POP;
+                case "$stdDevSamp" -> GroupAccumulatorOperator.STD_DEV_SAMP;
                 default -> throw new UnsupportedFeatureException(
                         "aggregation.group.accumulator." + accumulatorName,
                         "unsupported $group accumulator: " + accumulatorName);
@@ -351,7 +354,10 @@ public final class AggregationPipeline {
         MIN_N,
         MAX_N,
         TOP_N,
-        BOTTOM_N
+        BOTTOM_N,
+        COUNT,
+        STD_DEV_POP,
+        STD_DEV_SAMP
     }
 
     private record GroupAccumulator(String outputField, GroupAccumulatorOperator operator, Object expression) {}
@@ -393,7 +399,29 @@ public final class AggregationPipeline {
             case MAX_N -> accumulatorMinMaxN(sources, accumulator.expression(), true);
             case TOP_N -> accumulatorTopBottomN(sources, accumulator.expression(), false);
             case BOTTOM_N -> accumulatorTopBottomN(sources, accumulator.expression(), true);
+            case COUNT -> accumulatorCount(sources, accumulator.expression());
+            case STD_DEV_POP -> accumulatorStdDev(sources, accumulator.expression(), false);
+            case STD_DEV_SAMP -> accumulatorStdDev(sources, accumulator.expression(), true);
         };
+    }
+
+    private static Object accumulatorCount(final List<Document> sources, final Object expression) {
+        if (!(expression instanceof Map<?, ?> arguments) || !arguments.isEmpty()) {
+            throw new IllegalArgumentException("$count takes no arguments, i.e. $count:{}");
+        }
+        return sources.size();
+    }
+
+    // Non-numeric values are ignored; no numeric input (or a single one for the sample form) yields null.
+    private static Object accumulatorStdDev(
+            final List<Document> sources, final Object expression, final boolean sample) {
+        final List<Number> numbers = new ArrayList<>();
+        for (final Document source : sources) {
+            if (evaluateGroupExpression(source, expression) instanceof Number number) {
+                numbers.add(number);
+            }
+        }
+        return AggregationArrayExpressions.standardDeviation(numbers, sample);
     }
 
     // MongoDB keeps the widest input type: int stays int until it overflows to long, long overflows to double.

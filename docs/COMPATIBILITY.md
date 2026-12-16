@@ -61,20 +61,15 @@ Implemented operators:
 - Array: `$size`, `$elemMatch`, `$all`
 - Regex: `$regex` + `$options`, pattern literals
 - Logical: `$and`, `$or`, `$nor`, top-level `$not`, field-level `$not`
-- Expression: top-level `$expr` subset
+- Expression: top-level `$expr` with the aggregation expression set
 - Schema: `$jsonSchema` with `required`, `properties`, `bsonType`, `enum`, `minimum`/`maximum`, `additionalProperties`
 
 Equality, `$in`/`$nin`, array membership, and `$elemMatch` compare int/long/double/decimal by numeric value. `$nin` containing `null` excludes documents missing the field. `$elemMatch` applies `$and`/`$or`/`$nor` to a single element.
-- Positional dotted paths: array-index path resolution (for example `items.0.sku`, `$expr` path `metrics.0`)
+- Positional dotted paths: array-index path resolution (for example `items.0.sku`); `$expr` field paths follow aggregation semantics, so `$metrics.0` does not index an array
 
-`$expr` subset currently includes:
-- comparison: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`
-- logical: `$and`, `$or`, `$not`
-- literal: `$literal`
-- arithmetic: `$add` (numeric expression subset)
+`$expr` evaluates with the aggregation expression evaluator, so every expression listed under Aggregation Stages works inside it (for example `$in`, `$size`, `$arrayElemAt`, `$filter`, `$let`, `$regexMatch`). Comparisons follow BSON type order (a string sorts above any number, a missing field compares as `null`), and truthiness follows aggregation rules (an empty string is true).
 
 Not implemented:
-- full expression operator set
 - advanced collation features beyond `locale`/`strength`/`caseLevel`
 
 ## Aggregation Stages
@@ -82,7 +77,7 @@ Not implemented:
 Implemented stages:
 - `$match`
 - `$project`
-- `$group` with `$sum`, `$avg`, `$min`, `$max`, `$first`, `$last`, `$push`, `$addToSet`, `$mergeObjects`, `$percentile`, `$median`, `$firstN`, `$lastN`, `$minN`, `$maxN`, `$topN`, and `$bottomN`
+- `$group` with `$sum`, `$avg`, `$min`, `$max`, `$first`, `$last`, `$push`, `$addToSet`, `$mergeObjects`, `$percentile`, `$median`, `$firstN`, `$lastN`, `$minN`, `$maxN`, `$topN`, `$bottomN`, `$count`, `$stdDevPop`, and `$stdDevSamp`
 - `$sort`
 - `$limit`, `$skip`
 - `$unwind` (including `includeArrayIndex`)
@@ -103,7 +98,17 @@ Implemented stages:
 
 Not implemented or partial:
 - unsupported stages return deterministic fail-fast
-- expression support includes field references, `$literal`, `$cond`, `$ifNull`, `$type`, comparisons, logical operators, `$min`/`$max`, basic arithmetic, `$mergeObjects`, `$dateTrunc`, `$dateToString` (format specifiers, `onNull`), date parts (`$year` … `$millisecond`, ISO week parts), `$concat`, `$toLower`, `$toUpper`, `$toString`, `$size`, `$substrCP`, `$split`, `$strLenCP`, `$trim`, `$$NOW`, and `$$CLUSTER_TIME`
+- expression support includes field references, `$literal`, `$cond`, `$ifNull`, `$switch`, `$type`, comparisons, logical operators, `$min`/`$max`, `$mergeObjects`, `$$NOW`, `$$CLUSTER_TIME`, `$$ROOT`, `$$CURRENT`, and `$$REMOVE`, plus:
+  - variables: `$let`, and `$map`/`$filter`/`$reduce` with `$$this`, `$$value`, and `as` names; scopes nest and inner names shadow outer ones. An undefined user variable fails with `Use of undefined variable` (BadValue, not the server's code 17276)
+  - arrays: `$filter` (`limit`), `$map`, `$reduce`, `$arrayElemAt` (negative index), `$first`, `$last`, `$in`, `$indexOfArray`, `$slice` (2 and 3 arguments), `$reverseArray`, `$concatArrays`, `$isArray`, `$range`, `$zip` (`useLongestLength`, `defaults`), `$arrayToObject`, `$objectToArray`, `$anyElementTrue`, `$allElementsTrue`, `$sortArray`, `$size`
+  - sets: `$setUnion`, `$setIntersection`, `$setDifference`, `$setEquals`, `$setIsSubset` (results keep first-seen order)
+  - arithmetic: `$add`, `$subtract`, `$multiply`, `$divide`, `$abs`, `$ceil`, `$floor`, `$round` (half to even), `$trunc`, `$mod`, `$pow`, `$sqrt`, `$exp`, `$ln`, `$log`, `$log10`, and the array forms of `$sum`, `$avg`, `$stdDevPop`, `$stdDevSamp`; unary operators keep the int/long/double/decimal type of their input
+  - conversion: `$toInt`, `$toLong`, `$toDouble`, `$toDecimal`, `$toBool`, `$toObjectId`, `$toDate`, `$toString`, `$convert` (`onError`, `onNull`, string or numeric `to`), `$isNumber`; `$toDecimal` of a double uses the shortest decimal form of the double (`2.5` becomes `2.5`, not `2.50000000000000`)
+  - strings: `$concat`, `$toLower`, `$toUpper`, `$substrCP`, `$substr`/`$substrBytes` (UTF-8 byte offsets; an offset inside a multi-byte character fails), `$split`, `$strLenCP`, `$strLenBytes`, `$trim`/`$ltrim`/`$rtrim` (`chars`), `$indexOfCP`, `$indexOfBytes`, `$strcasecmp` (ASCII case folding), `$replaceOne`, `$replaceAll`, `$regexMatch`/`$regexFind`/`$regexFindAll` (options `i`, `m`, `s`, `x`; Java regex syntax)
+  - dates: `$dateTrunc`, `$dateToString` (format specifiers, `onNull`), date parts (`$year` … `$millisecond`, ISO week parts), `$dateAdd`, `$dateSubtract`, `$dateDiff` (`timezone`, `startOfWeek`), `$dateFromParts` (calendar and ISO week forms; out-of-range parts carry), `$dateToParts` (`iso8601`), `$dateFromString` (`format` with `%Y %m %d %H %M %S %L %j %z %Z %%`, default ISO-8601 forms, `timezone`, `onError`, `onNull`)
+  - objects: `$getField`, `$setField`, `$unsetField`
+- field paths traverse arrays like the server: `$items.price` over an array of documents yields the array of each element's `price`
+- `$dateDiff` counts hour, minute, and second boundaries on local wall-clock time in the given timezone
 - date expressions accept IANA zones and `+HH`, `+HHMM`, `+HH:MM` offsets; `$isoWeekYear` returns a long, other date parts an int
 - `$dateTrunc` supports millisecond through year units, `binSize`, and `startOfWeek` in any timezone
 - `$$NOW` and `$$CLUSTER_TIME` hold one value per command, including every document of a pipeline update; `$$CLUSTER_TIME` is a `Timestamp` derived from that value
