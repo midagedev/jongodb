@@ -19,10 +19,10 @@ Source artifact: `build/reports/r2-compatibility/r2-support-manifest.json`.
 | --- | --- | --- | --- |
 | `query.eq-ne-compare` | query | Supported | Core comparison operators |
 | `query.elemMatch-all-regex` | query | Supported | Array and regex operators |
-| `query.expr-subset` | query | Partial | Subset: eq/ne/gt/gte/lt/lte/and/or/not/literal/add |
+| `query.expr-subset` | query | Partial | Evaluates with the aggregation expression set (BSON type-order comparisons); operators outside that set fail fast |
 | `aggregation.match-project-group` | aggregation | Supported | Tier-1 pipeline stages, analytics accumulators, and `$unwind.includeArrayIndex` |
 | `aggregation.lookup-union-facet` | aggregation | Partial | Tier-2 subset without full expression parity (includes minimal `$graphLookup` and `$setWindowFields` option subsets) |
-| `aggregation.expression-operators` | aggregation | Partial | Conditional/comparison/type/null, min/max, arithmetic, mergeObjects, and UTC dateTrunc subsets |
+| `aggregation.expression-operators` | aggregation | Partial | Conditional/`$switch`, variables (`$let`/`$map`/`$filter`/`$reduce`), array, set, arithmetic, conversion, string/regex, date, and object operators; `$function`/`$accumulator` and other unlisted operators fail fast |
 | `index.unique-sparse-partial` | index | Supported | Unique/sparse/partial |
 | `index.collation-metadata` | index | Supported | Collation metadata round-trip |
 | `index.collation-semantic` | index | Partial | Subset: locale/strength/caseLevel on query-sort-distinct and unique index checks |
