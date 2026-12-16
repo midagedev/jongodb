@@ -1,6 +1,5 @@
 package org.jongodb.command;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import org.bson.BsonArray;
@@ -11,7 +10,7 @@ import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.BsonType;
 import org.bson.BsonValue;
-import org.bson.types.Decimal128;
+import org.jongodb.engine.BsonNumbers;
 import org.jongodb.engine.CollationSupport;
 import org.jongodb.engine.Projection;
 
@@ -366,7 +365,7 @@ public final class FindCommandHandler implements CommandHandler {
         if (isNullish(right)) {
             return 1;
         }
-        if (left.isNumber() && right.isNumber()) {
+        if (isSortNumber(left) && isSortNumber(right)) {
             return compareSortNumbers(left, right);
         }
         if (left.isString() && right.isString()) {
@@ -408,42 +407,22 @@ public final class FindCommandHandler implements CommandHandler {
         return Integer.compare(left.size(), right.size());
     }
 
+    // BsonValue.isNumber() is false for Decimal128 in bson 4.x and true in 5.x.
+    private static boolean isSortNumber(final BsonValue value) {
+        return value.isNumber() || value.isDecimal128();
+    }
+
     private static int compareSortNumbers(final BsonValue left, final BsonValue right) {
-        if (isNonFiniteNumber(left) || isNonFiniteNumber(right)) {
-            return Double.compare(left.asNumber().doubleValue(), right.asNumber().doubleValue());
-        }
-        try {
-            return sortNumberToBigDecimal(left).compareTo(sortNumberToBigDecimal(right));
-        } catch (final ArithmeticException | NumberFormatException exception) {
-            return Double.compare(left.asNumber().doubleValue(), right.asNumber().doubleValue());
-        }
+        return BsonNumbers.compare(sortNumber(left), sortNumber(right));
     }
 
-    private static boolean isNonFiniteNumber(final BsonValue value) {
-        if (value.isDouble()) {
-            return !Double.isFinite(value.asDouble().getValue());
-        }
-        if (value.isDecimal128()) {
-            final Decimal128 decimal = value.asDecimal128().getValue();
-            return decimal.isNaN() || decimal.isInfinite();
-        }
-        return false;
-    }
-
-    private static BigDecimal sortNumberToBigDecimal(final BsonValue value) {
-        if (value.isInt32()) {
-            return BigDecimal.valueOf(value.asInt32().getValue());
-        }
-        if (value.isInt64()) {
-            return BigDecimal.valueOf(value.asInt64().getValue());
-        }
-        if (value.isDouble()) {
-            return BigDecimal.valueOf(value.asDouble().getValue());
-        }
-        if (value.isDecimal128()) {
-            return value.asDecimal128().getValue().bigDecimalValue();
-        }
-        return BigDecimal.valueOf(value.asNumber().doubleValue());
+    private static Number sortNumber(final BsonValue value) {
+        return switch (value.getBsonType()) {
+            case INT32 -> value.asInt32().getValue();
+            case INT64 -> value.asInt64().getValue();
+            case DECIMAL128 -> value.asDecimal128().getValue();
+            default -> value.asNumber().doubleValue();
+        };
     }
 
     private static boolean isEmptyArray(final BsonValue value) {

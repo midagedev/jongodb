@@ -1,8 +1,6 @@
 package org.jongodb.engine;
 
 import java.lang.reflect.Array;
-import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -13,7 +11,6 @@ import java.util.regex.Pattern;
 import org.bson.BsonRegularExpression;
 import org.bson.BsonTimestamp;
 import org.bson.types.Binary;
-import org.bson.types.Decimal128;
 import org.bson.types.MaxKey;
 import org.bson.types.MinKey;
 import org.bson.types.ObjectId;
@@ -94,14 +91,7 @@ final class MongoValueComparator {
             return 0;
         }
         if (value instanceof Number number) {
-            if (isSpecialFloating(number)) {
-                return Double.hashCode(number.doubleValue());
-            }
-            try {
-                return toBigDecimal(number).stripTrailingZeros().hashCode();
-            } catch (final ArithmeticException | NumberFormatException ignored) {
-                return Double.hashCode(number.doubleValue());
-            }
+            return BsonNumbers.hash(number);
         }
         if (value instanceof Map<?, ?> map) {
             int hash = 1;
@@ -128,38 +118,7 @@ final class MongoValueComparator {
     }
 
     private static int compareNumbers(final Number left, final Number right) {
-        if (isSpecialFloating(left) || isSpecialFloating(right)) {
-            return Double.compare(left.doubleValue(), right.doubleValue());
-        }
-        try {
-            return toBigDecimal(left).compareTo(toBigDecimal(right));
-        } catch (final ArithmeticException | NumberFormatException ignored) {
-            return Double.compare(left.doubleValue(), right.doubleValue());
-        }
-    }
-
-    private static BigDecimal toBigDecimal(final Number value) {
-        if (value instanceof BigDecimal bigDecimal) {
-            return bigDecimal;
-        }
-        if (value instanceof BigInteger bigInteger) {
-            return new BigDecimal(bigInteger);
-        }
-        if (value instanceof Decimal128 decimal128) {
-            return decimal128.bigDecimalValue();
-        }
-        if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
-            return BigDecimal.valueOf(value.longValue());
-        }
-        if (value instanceof Float || value instanceof Double) {
-            return BigDecimal.valueOf(value.doubleValue());
-        }
-        return new BigDecimal(value.toString());
-    }
-
-    private static boolean isSpecialFloating(final Number value) {
-        return (value instanceof Double doubleValue && !Double.isFinite(doubleValue))
-                || (value instanceof Float floatValue && !Float.isFinite(floatValue));
+        return BsonNumbers.compare(left, right);
     }
 
     private static int compareMaps(

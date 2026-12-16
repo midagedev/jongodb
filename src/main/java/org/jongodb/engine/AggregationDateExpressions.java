@@ -112,9 +112,9 @@ final class AggregationDateExpressions {
         final LocalDateTime to = endInstant.atZone(zone).toLocalDateTime();
         final long difference = switch (unit) {
             case "millisecond" -> endInstant.toEpochMilli() - startInstant.toEpochMilli();
-            case "second" -> Math.floorDiv(localMillis(to), 1_000L) - Math.floorDiv(localMillis(from), 1_000L);
-            case "minute" -> Math.floorDiv(localMillis(to), 60_000L) - Math.floorDiv(localMillis(from), 60_000L);
-            case "hour" -> Math.floorDiv(localMillis(to), 3_600_000L) - Math.floorDiv(localMillis(from), 3_600_000L);
+            case "second" -> clockBoundaries(startInstant, endInstant, zone, 1_000L);
+            case "minute" -> clockBoundaries(startInstant, endInstant, zone, 60_000L);
+            case "hour" -> clockBoundaries(startInstant, endInstant, zone, 3_600_000L);
             case "day" -> ChronoUnit.DAYS.between(from.toLocalDate(), to.toLocalDate());
             case "week" -> weekBoundaries(from.toLocalDate(), to.toLocalDate(), startOfWeek);
             case "month" -> monthIndex(to.toLocalDate()) - monthIndex(from.toLocalDate());
@@ -125,8 +125,14 @@ final class AggregationDateExpressions {
         return difference;
     }
 
-    private static long localMillis(final LocalDateTime value) {
-        return value.toInstant(ZoneOffset.UTC).toEpochMilli();
+    // Boundaries fall on the local clock, but a change of UTC offset between the dates is not elapsed time.
+    private static long clockBoundaries(
+            final Instant start, final Instant end, final ZoneId zone, final long unitMillis) {
+        final long startOffset = zone.getRules().getOffset(start).getTotalSeconds() * 1_000L;
+        final long endOffset = zone.getRules().getOffset(end).getTotalSeconds() * 1_000L;
+        return Math.floorDiv(end.toEpochMilli() + endOffset, unitMillis)
+                - Math.floorDiv(start.toEpochMilli() + startOffset, unitMillis)
+                - (endOffset - startOffset) / unitMillis;
     }
 
     private static long monthIndex(final LocalDate date) {

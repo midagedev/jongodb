@@ -378,53 +378,94 @@ final class AggregationExpressions {
 
     private static Object evaluateArithmetic(
             final Document source, final Object operand, final Arithmetic arithmetic) {
-        final int minimum = arithmetic == Arithmetic.ADD || arithmetic == Arithmetic.MULTIPLY ? 1 : 2;
-        final Integer exact = arithmetic == Arithmetic.SUBTRACT || arithmetic == Arithmetic.DIVIDE ? 2 : null;
-        final List<?> arguments = requireArguments(operand, arithmetic.operatorName(), minimum, exact);
-        final List<Number> numbers = new ArrayList<>(arguments.size());
-        boolean floating = false;
+        final boolean variadic = arithmetic == Arithmetic.ADD || arithmetic == Arithmetic.MULTIPLY;
+        final List<?> arguments = variadic && !(operand instanceof List<?>)
+                ? java.util.Collections.singletonList(operand)
+                : requireArguments(operand, arithmetic.operatorName(), 0, variadic ? null : 2);
+        final List<Object> values = new ArrayList<>(arguments.size());
         for (final Object argument : arguments) {
             final Object value = evaluate(source, argument);
             if (value == null || isMissing(value)) {
                 return null;
             }
-            if (!(value instanceof Number number)) {
-                throw new IllegalArgumentException(arithmetic.operatorName() + " accepts numeric operands only");
-            }
-            floating |= number instanceof Float || number instanceof Double || number instanceof BigDecimal;
-            numbers.add(number);
+            values.add(value);
         }
-
-        BigDecimal result = toBigDecimal(numbers.get(0));
-        if (arithmetic == Arithmetic.ADD) {
-            result = BigDecimal.ZERO;
-        } else if (arithmetic == Arithmetic.MULTIPLY) {
-            result = BigDecimal.ONE;
-        }
-        for (int index = arithmetic == Arithmetic.SUBTRACT || arithmetic == Arithmetic.DIVIDE ? 1 : 0;
-                index < numbers.size();
-                index++) {
-            final BigDecimal value = toBigDecimal(numbers.get(index));
-            result = switch (arithmetic) {
-                case ADD -> result.add(value);
-                case SUBTRACT -> result.subtract(value);
-                case MULTIPLY -> result.multiply(value);
-                case DIVIDE -> {
-                    if (value.compareTo(BigDecimal.ZERO) == 0) {
-                        throw new IllegalArgumentException("$divide cannot divide by zero");
-                    }
-                    yield result.divide(value, java.math.MathContext.DECIMAL128);
+        return switch (arithmetic) {
+            case ADD -> {
+                Object total = 0;
+                for (final Object value : values) {
+                    total = addValues(total, value);
                 }
-            };
+                yield total;
+            }
+            case SUBTRACT -> subtractValues(values.get(0), values.get(1));
+            case MULTIPLY -> {
+                Number product = 1;
+                for (final Object value : values) {
+                    product = BsonNumbers.multiply(product, requireNumeric(value, arithmetic));
+                }
+                yield product;
+            }
+            case DIVIDE -> {
+                final Number dividend = requireNumeric(values.get(0), arithmetic);
+                final Number divisor = requireNumeric(values.get(1), arithmetic);
+                if (BsonNumbers.isZero(divisor)) {
+                    throw new IllegalArgumentException("can't $divide by zero");
+                }
+                yield BsonNumbers.divide(dividend, divisor);
+            }
+        };
+    }
+
+    private static Object addValues(final Object left, final Object right) {
+        if (isDate(left)) {
+            if (isDate(right)) {
+                throw new IllegalArgumentException("only one date allowed in an $add expression");
+            }
+            return shiftDate(left, requireNumeric(right, Arithmetic.ADD), 1);
         }
-        if (arithmetic == Arithmetic.DIVIDE || floating) {
-            return result.doubleValue();
+        if (isDate(right)) {
+            return shiftDate(right, requireNumeric(left, Arithmetic.ADD), 1);
         }
+        return BsonNumbers.add(requireNumeric(left, Arithmetic.ADD), requireNumeric(right, Arithmetic.ADD));
+    }
+
+    private static Object subtractValues(final Object left, final Object right) {
+        if (isDate(left)) {
+            return isDate(right)
+                    ? (Object) (coerceInstant(left).toEpochMilli() - coerceInstant(right).toEpochMilli())
+                    : shiftDate(left, requireNumeric(right, Arithmetic.SUBTRACT), -1);
+        }
+        return BsonNumbers.subtract(
+                requireNumeric(left, Arithmetic.SUBTRACT), requireNumeric(right, Arithmetic.SUBTRACT));
+    }
+
+    private static boolean isDate(final Object value) {
+        return value instanceof Date || value instanceof Instant;
+    }
+
+    // A fractional millisecond rounds half away from zero for doubles and half to even for decimals.
+    private static Date shiftDate(final Object date, final Number amount, final int sign) {
+        if (!BsonNumbers.isFinite(amount)) {
+            throw new IllegalArgumentException("date overflow");
+        }
+        final java.math.RoundingMode mode = BsonNumbers.isDecimal(amount)
+                ? java.math.RoundingMode.HALF_EVEN
+                : java.math.RoundingMode.HALF_UP;
         try {
-            return result.longValueExact();
-        } catch (final ArithmeticException ignored) {
-            return result;
+            final long millis = BsonNumbers.toBigDecimal(amount).setScale(0, mode).longValueExact();
+            return new Date(Math.addExact(
+                    coerceInstant(date).toEpochMilli(), Math.multiplyExact(millis, (long) sign)));
+        } catch (final ArithmeticException overflow) {
+            throw new IllegalArgumentException("date overflow");
         }
+    }
+
+    private static Number requireNumeric(final Object value, final Arithmetic arithmetic) {
+        if (!(value instanceof Number number)) {
+            throw new IllegalArgumentException(arithmetic.operatorName() + " accepts numeric operands only");
+        }
+        return number;
     }
 
     private static Object evaluateMergeObjects(final Document source, final Object operand) {
@@ -719,16 +760,7 @@ final class AggregationExpressions {
     }
 
     static BigDecimal toBigDecimal(final Number value) {
-        if (value instanceof BigDecimal bigDecimal) {
-            return bigDecimal;
-        }
-        if (value instanceof BigInteger bigInteger) {
-            return new BigDecimal(bigInteger);
-        }
-        if (value instanceof Decimal128 decimal128) {
-            return decimal128.bigDecimalValue();
-        }
-        return new BigDecimal(value.toString());
+        return BsonNumbers.toBigDecimal(value);
     }
 
     static boolean openCommandNow() {
@@ -1276,7 +1308,7 @@ final class AggregationExpressions {
             return formatDouble(((Number) value).doubleValue(), 6, 6);
         }
         if (value instanceof Decimal128 decimal) {
-            return decimal.bigDecimalValue().toPlainString();
+            return decimal.toString();
         }
         if (value instanceof BigDecimal decimal) {
             return decimal.toPlainString();
@@ -1304,7 +1336,7 @@ final class AggregationExpressions {
             return formatDouble(((Number) value).doubleValue(), null, 16);
         }
         if (value instanceof Decimal128 decimal) {
-            return decimal.bigDecimalValue().toPlainString();
+            return decimal.toString();
         }
         if (value instanceof BigDecimal decimal) {
             return decimal.toPlainString();
@@ -1383,7 +1415,7 @@ final class AggregationExpressions {
             return decimal.stripTrailingZeros().scale() <= 0;
         }
         if (number instanceof Decimal128 decimal) {
-            return decimal.bigDecimalValue().stripTrailingZeros().scale() <= 0;
+            return decimal.isFinite() && toBigDecimal(decimal).stripTrailingZeros().scale() <= 0;
         }
         return number instanceof Byte
                 || number instanceof Short
@@ -1397,7 +1429,7 @@ final class AggregationExpressions {
             return decimal.longValueExact();
         }
         if (number instanceof Decimal128 decimal) {
-            return decimal.bigDecimalValue().longValueExact();
+            return toBigDecimal(decimal).longValueExact();
         }
         if (number instanceof BigInteger bigInteger) {
             return bigInteger.longValueExact();

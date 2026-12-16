@@ -12,11 +12,19 @@ All notable changes to this project are documented in this file.
 - `$group` accumulators `$count`, `$stdDevPop`, and `$stdDevSamp`.
 
 ### Changed
+- `$add`, `$subtract`, and `$multiply` over ints return an int and widen to long only when the result needs it; they always returned a long before. Doubles use binary arithmetic (`0.1 + 0.2` is `0.30000000000000004`), and any decimal operand gives a decimal result.
+- An unexpected failure while handling a command now answers with error code 1 (`InternalError`) instead of closing the connection.
 - `$expr` in queries evaluates with the aggregation expression evaluator, so every supported aggregation expression works in `find`, `$match`, and `$lookup` pipelines. Comparisons now follow BSON type order (`{$gt: ["$name", 100]}` is true for a string) and an empty string is truthy, as on the server; unsupported operators report `aggregation.expression.<op>` instead of `query.expr_operator.<op>`.
 - Aggregation field paths traverse arrays: `$items.price` over an array of documents yields the array of each element's `price` instead of nothing.
 - Default local project version moved to `0.1.13-SNAPSHOT`.
 
 ### Fixed
+- `$inc` and `$mul` on `Decimal128` fields computed a double or an int (`1.25` multiplied by 2 became `2`); they keep exact decimals. An integer result outside the long range is an error instead of wrapping around or becoming a double.
+- `$add` and `$subtract` accept dates: date plus or minus milliseconds, and the difference of two dates in milliseconds.
+- `$sum` and `$avg` in `$group` and as expressions keep decimals, compensate double rounding, and accept NaN and infinity. `$round` and `$trunc` round the stored binary value, and `$toDecimal` of a double keeps 15 digits.
+- `$dateDiff` in hours, minutes, and seconds no longer counts a daylight-saving change as elapsed time.
+- `Decimal128` NaN, infinity, and negative zero no longer fail queries and expressions that touch them, and NaN sorts below every other number.
+- `find().sort()` orders `Decimal128` values numerically with bson 4.x; they were compared as text.
 - Unique indexes on array paths index each element (multikey): `items.key` no longer reads every array of documents as `null` and rejects unrelated inserts, and `tags: ["y"]` now collides with a stored `tags: ["x", "y"]`. The duplicate key error names the colliding element value.
 
 ## [0.1.13] - 2026-11-27

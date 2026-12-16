@@ -2,7 +2,6 @@ package org.jongodb.engine;
 
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -379,6 +378,10 @@ final class QueryMatcher {
         }
 
         if (left instanceof Number leftNumber && right instanceof Number rightNumber) {
+            // Range predicates put NaN outside every range; only the sort order places it below the other numbers.
+            if (BsonNumbers.isNaN(leftNumber) != BsonNumbers.isNaN(rightNumber)) {
+                return null;
+            }
             return compareNumbers(leftNumber, rightNumber);
         }
         if (left instanceof String leftString && right instanceof String rightString) {
@@ -393,47 +396,11 @@ final class QueryMatcher {
     }
 
     private static int compareNumbers(Number left, Number right) {
-        if (isSpecialFloating(left) || isSpecialFloating(right)) {
-            return Double.compare(left.doubleValue(), right.doubleValue());
-        }
-
-        try {
-            return toBigDecimal(left).compareTo(toBigDecimal(right));
-        } catch (NumberFormatException error) {
-            return Double.compare(left.doubleValue(), right.doubleValue());
-        }
-    }
-
-    private static boolean isSpecialFloating(Number value) {
-        if (value instanceof Double doubleValue) {
-            return Double.isNaN(doubleValue) || Double.isInfinite(doubleValue);
-        }
-        if (value instanceof Float floatValue) {
-            return Float.isNaN(floatValue) || Float.isInfinite(floatValue);
-        }
-        return false;
+        return BsonNumbers.compare(left, right);
     }
 
     private static BigDecimal toBigDecimal(Number value) {
-        if (value instanceof BigDecimal bigDecimal) {
-            return bigDecimal;
-        }
-        if (value instanceof BigInteger bigInteger) {
-            return new BigDecimal(bigInteger);
-        }
-        if (value instanceof Decimal128 decimal128) {
-            return decimal128.bigDecimalValue();
-        }
-        if (value instanceof Byte
-                || value instanceof Short
-                || value instanceof Integer
-                || value instanceof Long) {
-            return BigDecimal.valueOf(value.longValue());
-        }
-        if (value instanceof Float || value instanceof Double) {
-            return BigDecimal.valueOf(value.doubleValue());
-        }
-        return new BigDecimal(value.toString());
+        return BsonNumbers.toBigDecimal(value);
     }
 
     private static boolean matchesIn(PathResolution path, Object operand) {
@@ -786,6 +753,9 @@ final class QueryMatcher {
         if (!(modValues.get(0) instanceof Number divisorRaw) || !(modValues.get(1) instanceof Number remainderRaw)) {
             throw new IllegalArgumentException("$mod requires numeric divisor and remainder");
         }
+        if (!BsonNumbers.isFinite(divisorRaw) || !BsonNumbers.isFinite(remainderRaw)) {
+            throw new IllegalArgumentException("$mod divisor and remainder must be finite");
+        }
 
         final BigDecimal divisor = toBigDecimal(divisorRaw);
         if (divisor.compareTo(BigDecimal.ZERO) == 0) {
@@ -814,7 +784,7 @@ final class QueryMatcher {
             }
             return false;
         }
-        if (!(actual instanceof Number actualNumber)) {
+        if (!(actual instanceof Number actualNumber) || !BsonNumbers.isFinite(actualNumber)) {
             return false;
         }
         final BigDecimal remainder = toBigDecimal(actualNumber).remainder(divisor);

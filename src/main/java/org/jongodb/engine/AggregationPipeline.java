@@ -426,63 +426,21 @@ public final class AggregationPipeline {
 
     // MongoDB keeps the widest input type: int stays int until it overflows to long, long overflows to double.
     private static Object accumulatorSum(final List<Document> sources, final Object expression) {
-        long exact = 0L;
-        boolean sawLong = false;
-        boolean exactOverflowed = false;
-        double floating = 0d;
-        boolean sawDouble = false;
-        java.math.BigDecimal decimal = java.math.BigDecimal.ZERO;
-        boolean sawDecimal = false;
-        for (final Document source : sources) {
-            final Object value = evaluateGroupExpression(source, expression);
-            if (value instanceof org.bson.types.Decimal128 decimal128) {
-                decimal = decimal.add(decimal128.bigDecimalValue());
-                sawDecimal = true;
-            } else if (value instanceof java.math.BigDecimal bigDecimal) {
-                decimal = decimal.add(bigDecimal);
-                sawDecimal = true;
-            } else if (value instanceof Double || value instanceof Float) {
-                floating += ((Number) value).doubleValue();
-                sawDouble = true;
-            } else if (value instanceof Number number) {
-                sawLong |= !(number instanceof Integer || number instanceof Short || number instanceof Byte);
-                if (!exactOverflowed) {
-                    try {
-                        exact = Math.addExact(exact, number.longValue());
-                    } catch (final ArithmeticException overflow) {
-                        exactOverflowed = true;
-                        floating += (double) exact;
-                    }
-                }
-                if (exactOverflowed) {
-                    floating += number.doubleValue();
-                }
-            }
-        }
-        if (sawDecimal) {
-            return new org.bson.types.Decimal128(
-                    decimal.add(java.math.BigDecimal.valueOf(floating)).add(java.math.BigDecimal.valueOf(exactOverflowed ? 0L : exact)));
-        }
-        if (sawDouble || exactOverflowed) {
-            return floating + (exactOverflowed ? 0d : (double) exact);
-        }
-        if (!sawLong && exact >= Integer.MIN_VALUE && exact <= Integer.MAX_VALUE) {
-            return (int) exact;
-        }
-        return exact;
+        return accumulatorTotal(sources, expression).value();
     }
 
     private static Object accumulatorAverage(final List<Document> sources, final Object expression) {
-        double sum = 0d;
-        long count = 0L;
+        return accumulatorTotal(sources, expression).mean();
+    }
+
+    private static BsonNumbers.Total accumulatorTotal(final List<Document> sources, final Object expression) {
+        final BsonNumbers.Total total = new BsonNumbers.Total();
         for (final Document source : sources) {
-            final Object value = evaluateGroupExpression(source, expression);
-            if (value instanceof Number number) {
-                sum += number.doubleValue();
-                count++;
+            if (evaluateGroupExpression(source, expression) instanceof Number number) {
+                total.add(number);
             }
         }
-        return count == 0 ? null : sum / count;
+        return total;
     }
 
     private static Object accumulatorMinMax(
