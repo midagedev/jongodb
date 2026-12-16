@@ -7,6 +7,9 @@ All notable changes to this project are documented in this file.
 ### Changed
 - Default local project version moved to `0.1.13-SNAPSHOT`.
 
+### Fixed
+- Unique indexes on array paths index each element (multikey): `items.key` no longer reads every array of documents as `null` and rejects unrelated inserts, and `tags: ["y"]` now collides with a stored `tags: ["x", "y"]`. The duplicate key error names the colliding element value.
+
 ## [0.1.13] - 2026-11-27
 
 ### Fixed
