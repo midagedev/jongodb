@@ -1,0 +1,4 @@
+build/
+.gradle/
+results/latest.*
+results/ci.*

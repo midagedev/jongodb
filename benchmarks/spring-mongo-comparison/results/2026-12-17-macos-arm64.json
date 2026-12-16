@@ -1,0 +1,837 @@
+{
+  "date": "2026-12-17",
+  "config": {
+    "backends": [
+      "jongodb",
+      "testcontainers"
+    ],
+    "image": "mongo:7.0",
+    "xmx": "512m",
+    "warmup": 1,
+    "startupSamples": 15,
+    "suiteRuns": 11,
+    "resourceSamples": 5,
+    "parallelForks": 4,
+    "parallelRuns": 5,
+    "operationForks": 5,
+    "warmupOps": 300,
+    "measuredOps": 1000
+  },
+  "environment": {
+    "host": {
+      "os": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "arch": "arm64",
+      "cpu": "Apple M4 Pro",
+      "logicalCpus": 14,
+      "memoryBytes": 51539607552,
+      "osVersion": "macOS 27.2.1",
+      "jdk": "OpenJDK Runtime Environment Temurin-21.0.8+9 (build 21.0.8+9-LTS)"
+    },
+    "versions": {
+      "springBoot": "3.5.16",
+      "springDataMongodb": "4.5.13",
+      "mongoDriver": "5.5.2",
+      "testcontainers": "1.21.4",
+      "junitJupiter": "5.12.2",
+      "gradle": "8.10.2"
+    },
+    "jongodbCommit": "3430739",
+    "docker": {
+      "serverVersion": "29.5.2",
+      "operatingSystem": "Ubuntu 24.04.4 LTS",
+      "kernel": "6.8.0-117-generic",
+      "cpus": 8,
+      "memoryBytes": 33586438144,
+      "runsInVm": true
+    }
+  },
+  "disk": {
+    "jongodbJarBytes": 503266,
+    "bsonJarBytes": 527013,
+    "testcontainersJarsBytes": 23583762,
+    "testcontainersJarsCount": 8,
+    "mongoImageBytes": 279634906,
+    "mongoImageDiskUsage": "1.13GB",
+    "ryukImage": "testcontainers/ryuk:0.14.0",
+    "ryukImageBytes": 2124447
+  },
+  "imagePullSeconds": null,
+  "startup": {
+    "jongodb": {
+      "processWallMillis": {
+        "median": 666.6513329837471,
+        "min": 645.0725418981165,
+        "max": 693.8758341129869,
+        "n": 15
+      },
+      "processCpuSeconds": {
+        "median": 0.5234359999999999,
+        "min": 0.506435,
+        "max": 0.565844,
+        "n": 15
+      },
+      "processPeakRssBytes": {
+        "median": 108691456,
+        "min": 107888640,
+        "max": 109330432,
+        "n": 15
+      },
+      "backendStartMillis": {
+        "median": 51.498083,
+        "min": 49.592917,
+        "max": 56.131541,
+        "n": 15
+      },
+      "startToFirstPingMillis": {
+        "median": 191.497917,
+        "min": 180.878209,
+        "max": 208.977958,
+        "n": 15
+      },
+      "jvmStartToFirstPingMillis": {
+        "median": 221,
+        "min": 210,
+        "max": 241,
+        "n": 15
+      },
+      "serverVersion": "8.0.0-jongodb"
+    },
+    "testcontainers": {
+      "processWallMillis": {
+        "median": 1796.941083855927,
+        "min": 1686.9672499597073,
+        "max": 1858.1757920328528,
+        "n": 15
+      },
+      "processCpuSeconds": {
+        "median": 1.312459,
+        "min": 1.243239,
+        "max": 1.418489,
+        "n": 15
+      },
+      "processPeakRssBytes": {
+        "median": 159301632,
+        "min": 156991488,
+        "max": 165560320,
+        "n": 15
+      },
+      "backendStartMillis": {
+        "median": 1641.060083,
+        "min": 1528.554875,
+        "max": 1713.768166,
+        "n": 15
+      },
+      "startToFirstPingMillis": {
+        "median": 1712.412042,
+        "min": 1591.713875,
+        "max": 1786.837583,
+        "n": 15
+      },
+      "jvmStartToFirstPingMillis": {
+        "median": 1741,
+        "min": 1623,
+        "max": 1817,
+        "n": 15
+      },
+      "serverVersion": "7.0.37"
+    }
+  },
+  "startupResources": {
+    "jongodb": {
+      "processWallMillis": {
+        "median": 681.4355000387877,
+        "min": 673.1291250325739,
+        "max": 707.0745409000665,
+        "n": 5
+      },
+      "processCpuSeconds": {
+        "median": 0.528952,
+        "min": 0.515323,
+        "max": 0.543352,
+        "n": 5
+      },
+      "processPeakRssBytes": {
+        "median": 96174080,
+        "min": 95944704,
+        "max": 97107968,
+        "n": 5
+      },
+      "heapAddedByStartupBytes": {
+        "median": 4715608,
+        "min": 4712016,
+        "max": 4737192,
+        "n": 5
+      },
+      "classesLoadedByStartup": {
+        "median": 2276,
+        "min": 2274,
+        "max": 2276,
+        "n": 5
+      },
+      "threadsAddedByStartup": {
+        "median": 6,
+        "min": 6,
+        "max": 6,
+        "n": 5
+      },
+      "serverVersion": "8.0.0-jongodb"
+    },
+    "testcontainers": {
+      "processWallMillis": {
+        "median": 2906.765541061759,
+        "min": 2882.164082955569,
+        "max": 2920.267708133906,
+        "n": 5
+      },
+      "processCpuSeconds": {
+        "median": 1.4256659999999999,
+        "min": 1.418609,
+        "max": 1.458792,
+        "n": 5
+      },
+      "processPeakRssBytes": {
+        "median": 185188352,
+        "min": 183189504,
+        "max": 194396160,
+        "n": 5
+      },
+      "mongoContainerMemoryCurrentBytes": {
+        "median": 82628608,
+        "min": 80437248,
+        "max": 89817088,
+        "n": 5
+      },
+      "mongoContainerMemoryPeakBytes": {
+        "median": 255889408,
+        "min": 252796928,
+        "max": 262230016,
+        "n": 5
+      },
+      "mongoContainerCpuMicros": {
+        "median": 938594,
+        "min": 921352,
+        "max": 989079,
+        "n": 5
+      },
+      "ryukContainerMemoryBytes": {
+        "median": 2773484,
+        "min": 2522874,
+        "max": 2830107,
+        "n": 5
+      },
+      "heapAddedByStartupBytes": {
+        "median": 10018632,
+        "min": 9997336,
+        "max": 11106848,
+        "n": 5
+      },
+      "classesLoadedByStartup": {
+        "median": 4224,
+        "min": 4224,
+        "max": 4224,
+        "n": 5
+      },
+      "threadsAddedByStartup": {
+        "median": 6,
+        "min": 6,
+        "max": 6,
+        "n": 5
+      },
+      "serverVersion": "7.0.37"
+    }
+  },
+  "suite": {
+    "jongodb": {
+      "processWallMillis": {
+        "median": 2015.873916912824,
+        "min": 1960.9638329129666,
+        "max": 2100.1535828690976,
+        "n": 11
+      },
+      "processCpuSeconds": {
+        "median": 4.390153,
+        "min": 4.167225,
+        "max": 5.39118,
+        "n": 11
+      },
+      "processPeakRssBytes": {
+        "median": 360841216,
+        "min": 306479104,
+        "max": 431833088,
+        "n": 11
+      },
+      "suiteExecutionMillis": {
+        "median": 1913.885291,
+        "min": 1868.676583,
+        "max": 1994.879417,
+        "n": 11
+      },
+      "jvmStartToSuiteEndMillis": {
+        "median": 1959,
+        "min": 1917,
+        "max": 2041,
+        "n": 11
+      },
+      "heapPeakBytes": {
+        "median": 184673768,
+        "min": 132933424,
+        "max": 240874832,
+        "n": 11
+      },
+      "serverVersion": null,
+      "testsFound": 40,
+      "testsSucceeded": 40,
+      "containers": 8
+    },
+    "testcontainers": {
+      "processWallMillis": {
+        "median": 3875.710790976882,
+        "min": 3801.60279199481,
+        "max": 4933.370083104819,
+        "n": 11
+      },
+      "processCpuSeconds": {
+        "median": 5.229807,
+        "min": 4.986274,
+        "max": 5.779804,
+        "n": 11
+      },
+      "processPeakRssBytes": {
+        "median": 246284288,
+        "min": 243924992,
+        "max": 391397376,
+        "n": 11
+      },
+      "suiteExecutionMillis": {
+        "median": 3781.026791,
+        "min": 3695.21175,
+        "max": 4825.062958,
+        "n": 11
+      },
+      "jvmStartToSuiteEndMillis": {
+        "median": 3829,
+        "min": 3742,
+        "max": 4871,
+        "n": 11
+      },
+      "heapPeakBytes": {
+        "median": 79214624,
+        "min": 78201976,
+        "max": 177209344,
+        "n": 11
+      },
+      "serverVersion": null,
+      "testsFound": 40,
+      "testsSucceeded": 40,
+      "containers": 8
+    }
+  },
+  "suiteResources": {
+    "jongodb": {
+      "processWallMillis": {
+        "median": 2058.2933749537915,
+        "min": 2035.9445828944445,
+        "max": 2153.7761660292745,
+        "n": 5
+      },
+      "processCpuSeconds": {
+        "median": 4.6491109999999995,
+        "min": 4.440688,
+        "max": 4.898216,
+        "n": 5
+      },
+      "processPeakRssBytes": {
+        "median": 339525632,
+        "min": 329383936,
+        "max": 416907264,
+        "n": 5
+      },
+      "heapPeakBytes": {
+        "median": 141853128,
+        "min": 137320192,
+        "max": 223158128,
+        "n": 5
+      },
+      "heapUsedAfterGcBytes": {
+        "median": 38594768,
+        "min": 38555712,
+        "max": 38608008,
+        "n": 5
+      },
+      "loadedClasses": {
+        "median": 10729,
+        "min": 10725,
+        "max": 10731,
+        "n": 5
+      },
+      "serverVersion": null,
+      "testsFound": 40,
+      "testsSucceeded": 40,
+      "containers": 8
+    },
+    "testcontainers": {
+      "processWallMillis": {
+        "median": 4940.437834011391,
+        "min": 4851.402415893972,
+        "max": 5100.310500012711,
+        "n": 5
+      },
+      "processCpuSeconds": {
+        "median": 5.371669,
+        "min": 5.239771,
+        "max": 5.413071,
+        "n": 5
+      },
+      "processPeakRssBytes": {
+        "median": 247382016,
+        "min": 242991104,
+        "max": 290603008,
+        "n": 5
+      },
+      "mongoContainerMemoryCurrentBytes": {
+        "median": 103403520,
+        "min": 103350272,
+        "max": 103497728,
+        "n": 5
+      },
+      "mongoContainerMemoryPeakBytes": {
+        "median": 252903424,
+        "min": 252559360,
+        "max": 253472768,
+        "n": 5
+      },
+      "mongoContainerCpuMicros": {
+        "median": 1107689,
+        "min": 1081473,
+        "max": 1223784,
+        "n": 5
+      },
+      "ryukContainerMemoryBytes": {
+        "median": 2797601,
+        "min": 2776629,
+        "max": 2814378,
+        "n": 5
+      },
+      "heapPeakBytes": {
+        "median": 79307560,
+        "min": 78671304,
+        "max": 89658528,
+        "n": 5
+      },
+      "heapUsedAfterGcBytes": {
+        "median": 27380608,
+        "min": 27347416,
+        "max": 27456304,
+        "n": 5
+      },
+      "loadedClasses": {
+        "median": 12271,
+        "min": 12258,
+        "max": 12272,
+        "n": 5
+      },
+      "serverVersion": null,
+      "testsFound": 40,
+      "testsSucceeded": 40,
+      "containers": 8
+    }
+  },
+  "parallel": {
+    "jongodb": {
+      "allForksWallMillis": {
+        "median": 3726.797499926761,
+        "min": 3549.4011249393225,
+        "max": 3971.6348338406533,
+        "n": 5
+      },
+      "sumProcessCpuSeconds": {
+        "median": 30.337362,
+        "min": 28.852287999999998,
+        "max": 31.351758000000004,
+        "n": 5
+      },
+      "sumProcessPeakRssBytes": {
+        "median": 1542389760,
+        "min": 1413414912,
+        "max": 1759166464,
+        "n": 5
+      }
+    },
+    "testcontainers": {
+      "allForksWallMillis": {
+        "median": 5869.452333077788,
+        "min": 5536.978791933507,
+        "max": 6148.0979160405695,
+        "n": 5
+      },
+      "sumProcessCpuSeconds": {
+        "median": 28.081716,
+        "min": 27.361503,
+        "max": 29.115729,
+        "n": 5
+      },
+      "sumProcessPeakRssBytes": {
+        "median": 1157840896,
+        "min": 1034059776,
+        "max": 1208500224,
+        "n": 5
+      }
+    }
+  },
+  "parallelResources": {
+    "jongodb": {
+      "allForksWallMillis": {
+        "median": 3687.1970409993082,
+        "min": 3510.1941670291126,
+        "max": 3799.978000111878,
+        "n": 3
+      },
+      "sumProcessCpuSeconds": {
+        "median": 28.637645,
+        "min": 26.690559,
+        "max": 30.060184,
+        "n": 3
+      },
+      "sumProcessPeakRssBytes": {
+        "median": 1640153088,
+        "min": 1463468032,
+        "max": 1715863552,
+        "n": 3
+      }
+    },
+    "testcontainers": {
+      "allForksWallMillis": {
+        "median": 7736.939292168245,
+        "min": 7721.871666843072,
+        "max": 7950.290916021913,
+        "n": 3
+      },
+      "sumMongoContainerCpuMicros": {
+        "median": 5060415,
+        "min": 4932870,
+        "max": 5124500,
+        "n": 3
+      },
+      "sumMongoContainerMemoryCurrentBytes": {
+        "median": 415875072,
+        "min": 413696000,
+        "max": 424976384,
+        "n": 3
+      },
+      "sumMongoContainerMemoryPeakBytes": {
+        "median": 1023021056,
+        "min": 1008537600,
+        "max": 1032228864,
+        "n": 3
+      },
+      "sumProcessCpuSeconds": {
+        "median": 28.118411000000002,
+        "min": 28.091767,
+        "max": 30.130343,
+        "n": 3
+      },
+      "sumProcessPeakRssBytes": {
+        "median": 1172619264,
+        "min": 1150451712,
+        "max": 1236762624,
+        "n": 3
+      },
+      "sumRyukContainerMemoryBytes": {
+        "median": 11386487,
+        "min": 11042553,
+        "max": 11603542,
+        "n": 3
+      }
+    }
+  },
+  "operations": {
+    "100": {
+      "jongodb": {
+        "operations": {
+          "insertOne": {
+            "p50Micros": 187.542,
+            "p95Micros": 339.042
+          },
+          "findById": {
+            "p50Micros": 144.167,
+            "p95Micros": 289.584
+          },
+          "findByIndexedField": {
+            "p50Micros": 564.916,
+            "p95Micros": 734.583
+          },
+          "findByUnindexedFieldSortLimit": {
+            "p50Micros": 627.667,
+            "p95Micros": 795.167
+          },
+          "updateOne": {
+            "p50Micros": 116.791,
+            "p95Micros": 177.0
+          },
+          "aggregateMatchGroup": {
+            "p50Micros": 533.625,
+            "p95Micros": 681.917
+          },
+          "deleteOne": {
+            "p50Micros": 105.666,
+            "p95Micros": 177.292
+          }
+        },
+        "seedMillis": {
+          "median": 20.3595,
+          "min": 19.426208,
+          "max": 22.547333,
+          "n": 5
+        },
+        "heapAddedBySeedBytes": {
+          "median": 580184,
+          "min": 579400,
+          "max": 582440,
+          "n": 5
+        }
+      },
+      "testcontainers": {
+        "operations": {
+          "insertOne": {
+            "p50Micros": 775.166,
+            "p95Micros": 1998.125
+          },
+          "findById": {
+            "p50Micros": 400.25,
+            "p95Micros": 541.834
+          },
+          "findByIndexedField": {
+            "p50Micros": 1116.084,
+            "p95Micros": 1950.917
+          },
+          "findByUnindexedFieldSortLimit": {
+            "p50Micros": 812.875,
+            "p95Micros": 1074.209
+          },
+          "updateOne": {
+            "p50Micros": 1129.375,
+            "p95Micros": 2364.542
+          },
+          "aggregateMatchGroup": {
+            "p50Micros": 755.541,
+            "p95Micros": 1017.458
+          },
+          "deleteOne": {
+            "p50Micros": 876.583,
+            "p95Micros": 2139.583
+          }
+        },
+        "seedMillis": {
+          "median": 34.843666,
+          "min": 32.145667,
+          "max": 36.135042,
+          "n": 5
+        },
+        "heapAddedBySeedBytes": {
+          "median": -794264,
+          "min": -795408,
+          "max": -792120,
+          "n": 5
+        },
+        "mongoContainerMemoryAddedBySeedBytes": {
+          "median": 7774208,
+          "min": 372736,
+          "max": 7905280,
+          "n": 5
+        }
+      }
+    },
+    "1000": {
+      "jongodb": {
+        "operations": {
+          "insertOne": {
+            "p50Micros": 217.5,
+            "p95Micros": 336.917
+          },
+          "findById": {
+            "p50Micros": 186.583,
+            "p95Micros": 297.875
+          },
+          "findByIndexedField": {
+            "p50Micros": 347.0,
+            "p95Micros": 479.458
+          },
+          "findByUnindexedFieldSortLimit": {
+            "p50Micros": 971.833,
+            "p95Micros": 1214.542
+          },
+          "updateOne": {
+            "p50Micros": 180.417,
+            "p95Micros": 284.041
+          },
+          "aggregateMatchGroup": {
+            "p50Micros": 853.375,
+            "p95Micros": 1250.0
+          },
+          "deleteOne": {
+            "p50Micros": 233.292,
+            "p95Micros": 303.416
+          }
+        },
+        "seedMillis": {
+          "median": 50.262083,
+          "min": 48.062875,
+          "max": 61.011666,
+          "n": 5
+        },
+        "heapAddedBySeedBytes": {
+          "median": 3575448,
+          "min": 3573016,
+          "max": 3576464,
+          "n": 5
+        }
+      },
+      "testcontainers": {
+        "operations": {
+          "insertOne": {
+            "p50Micros": 715.833,
+            "p95Micros": 1887.75
+          },
+          "findById": {
+            "p50Micros": 400.5,
+            "p95Micros": 540.042
+          },
+          "findByIndexedField": {
+            "p50Micros": 482.0,
+            "p95Micros": 617.917
+          },
+          "findByUnindexedFieldSortLimit": {
+            "p50Micros": 1091.083,
+            "p95Micros": 1374.917
+          },
+          "updateOne": {
+            "p50Micros": 1051.333,
+            "p95Micros": 2336.709
+          },
+          "aggregateMatchGroup": {
+            "p50Micros": 1033.375,
+            "p95Micros": 1394.5
+          },
+          "deleteOne": {
+            "p50Micros": 982.916,
+            "p95Micros": 2159.958
+          }
+        },
+        "seedMillis": {
+          "median": 49.887625,
+          "min": 48.867042,
+          "max": 55.107125,
+          "n": 5
+        },
+        "heapAddedBySeedBytes": {
+          "median": -696768,
+          "min": -701432,
+          "max": -694832,
+          "n": 5
+        },
+        "mongoContainerMemoryAddedBySeedBytes": {
+          "median": 2019328,
+          "min": 1781760,
+          "max": 8445952,
+          "n": 5
+        }
+      }
+    },
+    "20000": {
+      "jongodb": {
+        "operations": {
+          "insertOne": {
+            "p50Micros": 1864.667,
+            "p95Micros": 2731.083
+          },
+          "findById": {
+            "p50Micros": 2954.667,
+            "p95Micros": 3808.792
+          },
+          "findByIndexedField": {
+            "p50Micros": 3445.542,
+            "p95Micros": 4339.25
+          },
+          "findByUnindexedFieldSortLimit": {
+            "p50Micros": 13300.875,
+            "p95Micros": 15105.542
+          },
+          "updateOne": {
+            "p50Micros": 2987.666,
+            "p95Micros": 5033.042
+          },
+          "aggregateMatchGroup": {
+            "p50Micros": 11402.0,
+            "p95Micros": 13042.167
+          },
+          "deleteOne": {
+            "p50Micros": 4337.583,
+            "p95Micros": 6496.542
+          }
+        },
+        "seedMillis": {
+          "median": 296.067916,
+          "min": 279.673084,
+          "max": 348.032917,
+          "n": 5
+        },
+        "heapAddedBySeedBytes": {
+          "median": 64896952,
+          "min": 64886512,
+          "max": 64917704,
+          "n": 5
+        }
+      },
+      "testcontainers": {
+        "operations": {
+          "insertOne": {
+            "p50Micros": 724.583,
+            "p95Micros": 1790.208
+          },
+          "findById": {
+            "p50Micros": 392.459,
+            "p95Micros": 508.542
+          },
+          "findByIndexedField": {
+            "p50Micros": 417.458,
+            "p95Micros": 520.792
+          },
+          "findByUnindexedFieldSortLimit": {
+            "p50Micros": 4826.5,
+            "p95Micros": 5428.5
+          },
+          "updateOne": {
+            "p50Micros": 1101.625,
+            "p95Micros": 2259.459
+          },
+          "aggregateMatchGroup": {
+            "p50Micros": 5849.542,
+            "p95Micros": 6824.291
+          },
+          "deleteOne": {
+            "p50Micros": 795.958,
+            "p95Micros": 2177.875
+          }
+        },
+        "seedMillis": {
+          "median": 257.403417,
+          "min": 236.89975,
+          "max": 284.055583,
+          "n": 5
+        },
+        "heapAddedBySeedBytes": {
+          "median": -698448,
+          "min": -699680,
+          "max": -695984,
+          "n": 5
+        },
+        "mongoContainerMemoryAddedBySeedBytes": {
+          "median": 29454336,
+          "min": 28221440,
+          "max": 35610624,
+          "n": 5
+        }
+      }
+    }
+  }
+}
