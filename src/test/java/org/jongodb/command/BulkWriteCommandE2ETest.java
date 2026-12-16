@@ -214,7 +214,7 @@ class BulkWriteCommandE2ETest {
                   "$db": "app",
                   "operations": [
                     {"insertOne": {"document": {"_id": 1}}},
-                    {"updateMany": {"filter": {}, "update": {"$set": {"a": 1}}, "arrayFilters": []}},
+                    {"updateMany": {"filter": {}, "update": {"$set": {"a": 1}}, "arrayFilters": {}}},
                     {"deleteMany": {"filter": {}}}
                   ]
                 }
@@ -235,14 +235,14 @@ class BulkWriteCommandE2ETest {
                         .getInt32("index")
                         .getValue());
         assertEquals(
-                2,
+                14,
                 response.getArray("writeErrors")
                         .get(0)
                         .asDocument()
                         .getInt32("code")
                         .getValue());
         assertEquals(
-                "BadValue",
+                "TypeMismatch",
                 response.getArray("writeErrors")
                         .get(0)
                         .asDocument()

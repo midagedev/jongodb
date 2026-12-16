@@ -263,9 +263,10 @@ public interface CommandStore {
             BsonArray updatePipeline,
             boolean multi,
             boolean upsert,
-            List<BsonDocument> arrayFilters) {
+            List<BsonDocument> arrayFilters,
+            CollationSupport.Config collation) {
         public UpdateRequest(final BsonDocument query, final BsonDocument update, final boolean multi, final boolean upsert) {
-            this(query, update, null, multi, upsert, List.of());
+            this(query, update, null, multi, upsert, List.of(), CollationSupport.Config.simple());
         }
 
         public UpdateRequest(
@@ -274,7 +275,7 @@ public interface CommandStore {
                 final boolean multi,
                 final boolean upsert,
                 final List<BsonDocument> arrayFilters) {
-            this(query, update, null, multi, upsert, arrayFilters);
+            this(query, update, null, multi, upsert, arrayFilters, CollationSupport.Config.simple());
         }
 
         public UpdateRequest(
@@ -282,7 +283,7 @@ public interface CommandStore {
                 final BsonArray updatePipeline,
                 final boolean multi,
                 final boolean upsert) {
-            this(query, null, updatePipeline, multi, upsert, List.of());
+            this(query, null, updatePipeline, multi, upsert, List.of(), CollationSupport.Config.simple());
         }
 
         public UpdateRequest {
@@ -312,7 +313,11 @@ public interface CommandStore {
         }
     }
 
-    record DeleteRequest(BsonDocument query, int limit) {}
+    record DeleteRequest(BsonDocument query, int limit, CollationSupport.Config collation) {
+        public DeleteRequest(final BsonDocument query, final int limit) {
+            this(query, limit, CollationSupport.Config.simple());
+        }
+    }
 
     record CollectionMetadata(String name, ValidationOptions validation) {
         public CollectionMetadata(final String name) {

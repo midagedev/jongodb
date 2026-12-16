@@ -13,6 +13,8 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
+import org.bson.BsonRegularExpression;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 
@@ -482,7 +484,22 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final boolean multi,
             final boolean upsert,
             final List<Document> arrayFilters) {
-        return update(filter, update, multi, upsert, arrayFilters, false);
+        return update(
+                filter,
+                update,
+                multi,
+                upsert,
+                new WriteOptions(arrayFilters, CollationSupport.Config.simple(), null, false));
+    }
+
+    /** Fails like {@link #update} would on an update document that cannot be parsed. */
+    public static void validateUpdate(final Document update, final List<Document> arrayFilters) {
+        UpdateApplier.parse(update, arrayFilters);
+    }
+
+    /** Rejects a query that an upsert may not have, whether or not it matches a document. */
+    public static void validateUpsertQuery(final Document query) {
+        UpsertSeed.rejectExpr(query);
     }
 
     @Override
@@ -491,18 +508,21 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final Document update,
             final boolean multi,
             final boolean upsert,
-            final List<Document> arrayFilters,
-            final boolean bypassDocumentValidation) {
+            final WriteOptions options) {
         pruneExpiredDocuments();
         final Document effectiveFilter = filter == null ? new Document() : DocumentCopies.copy(filter);
         QueryMatcher.validate(effectiveFilter);
         final Document effectiveUpdate = update == null ? null : DocumentCopies.copy(update);
-        final List<Document> effectiveArrayFilters = copyArrayFilters(arrayFilters);
-        final UpdateApplier.ParsedUpdate parsedUpdate = UpdateApplier.parse(effectiveUpdate, effectiveArrayFilters);
+        final List<Document> effectiveArrayFilters = copyArrayFilters(options.arrayFilters());
+        final UpdateApplier.ParsedUpdate parsedUpdate =
+                UpdateApplier.parse(effectiveUpdate, effectiveArrayFilters, options.collation());
+        if (upsert) {
+            UpsertSeed.rejectExpr(effectiveFilter);
+        }
 
         final List<Document> matchedDocuments = new ArrayList<>();
         for (final Document document : documents) {
-            if (QueryMatcher.matches(document, effectiveFilter)) {
+            if (QueryMatcher.matches(document, effectiveFilter, options.filterCollation())) {
                 matchedDocuments.add(document);
                 if (!multi) {
                     break;
@@ -514,21 +534,23 @@ public final class InMemoryCollectionStore implements CollectionStore {
             if (!upsert) {
                 return new UpdateManyResult(0, 0);
             }
-            return applyUpsert(effectiveFilter, parsedUpdate, bypassDocumentValidation);
-        }
-
-        for (final Document document : matchedDocuments) {
-            UpdateApplier.validateApplicable(document, parsedUpdate);
+            return applyUpsert(effectiveFilter, parsedUpdate, options.bypassDocumentValidation());
         }
 
         final IdentityHashMap<Document, UpdatePreview> previewsByDocument = new IdentityHashMap<>(matchedDocuments.size());
         for (final Document document : matchedDocuments) {
             final Document previewDocument = DocumentCopies.copy(document);
-            final boolean modified = UpdateApplier.apply(previewDocument, parsedUpdate);
+            final String matchedIndex = parsedUpdate.positional()
+                    ? PositionalMatch.find(
+                            document,
+                            options.selectedBy() == null ? effectiveFilter : options.selectedBy(),
+                            options.collation())
+                    : null;
+            final boolean modified = UpdateApplier.apply(previewDocument, parsedUpdate, matchedIndex);
             previewsByDocument.put(document, new UpdatePreview(previewDocument, modified));
         }
         return applyPreviews(
-                matchedDocuments, previewsByDocument, parsedUpdate.replacementStyle(), bypassDocumentValidation);
+                matchedDocuments, previewsByDocument, parsedUpdate.replacementStyle(), options.bypassDocumentValidation());
     }
 
     private UpdateManyResult applyPreviews(
@@ -576,7 +598,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final List<Document> pipeline,
             final boolean multi,
             final boolean upsert) {
-        return updatePipeline(filter, pipeline, multi, upsert, false);
+        return updatePipeline(filter, pipeline, multi, upsert, WriteOptions.DEFAULTS);
     }
 
     @Override
@@ -585,10 +607,10 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final List<Document> pipeline,
             final boolean multi,
             final boolean upsert,
-            final boolean bypassDocumentValidation) {
+            final WriteOptions options) {
         final boolean openedNow = AggregationExpressions.openCommandNow();
         try {
-            return updatePipelineInScope(filter, pipeline, multi, upsert, bypassDocumentValidation);
+            return updatePipelineInScope(filter, pipeline, multi, upsert, options);
         } finally {
             AggregationExpressions.closeCommandNow(openedNow);
         }
@@ -599,10 +621,13 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final List<Document> pipeline,
             final boolean multi,
             final boolean upsert,
-            final boolean bypassDocumentValidation) {
+            final WriteOptions options) {
         pruneExpiredDocuments();
         final Document effectiveFilter = filter == null ? new Document() : DocumentCopies.copy(filter);
         QueryMatcher.validate(effectiveFilter);
+        if (upsert) {
+            UpsertSeed.rejectExpr(effectiveFilter);
+        }
         final List<Document> effectivePipeline = new ArrayList<>();
         for (final Document stage : Objects.requireNonNull(pipeline, "pipeline")) {
             effectivePipeline.add(DocumentCopies.copy(Objects.requireNonNull(stage, "pipeline stage")));
@@ -613,7 +638,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
         final List<Document> matchedDocuments = new ArrayList<>();
         for (final Document document : documents) {
-            if (QueryMatcher.matches(document, effectiveFilter)) {
+            if (QueryMatcher.matches(document, effectiveFilter, options.filterCollation())) {
                 matchedDocuments.add(document);
                 if (!multi) {
                     break;
@@ -625,7 +650,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             if (!upsert) {
                 return new UpdateManyResult(0, 0);
             }
-            return applyPipelineUpsert(effectiveFilter, effectivePipeline, bypassDocumentValidation);
+            return applyPipelineUpsert(effectiveFilter, effectivePipeline, options.bypassDocumentValidation());
         }
 
         final IdentityHashMap<Document, UpdatePreview> previewsByDocument =
@@ -635,7 +660,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final boolean modified = !Objects.deepEquals(document, updated);
             previewsByDocument.put(document, new UpdatePreview(updated, modified));
         }
-        return applyPreviews(matchedDocuments, previewsByDocument, false, bypassDocumentValidation);
+        return applyPreviews(matchedDocuments, previewsByDocument, false, options.bypassDocumentValidation());
     }
 
     private static Document applyPipelineToDocument(
@@ -655,10 +680,8 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
     private UpdateManyResult applyPipelineUpsert(
             final Document filter, final List<Document> pipeline, final boolean bypassDocumentValidation) {
-        final Document upsertedDocument = applyPipelineToDocument(upsertSeed(filter), pipeline);
-        if (!upsertedDocument.containsKey("_id")) {
-            upsertedDocument.put("_id", new ObjectId());
-        }
+        final Document upsertedDocument = applyPipelineToDocument(UpsertSeed.forUpdate(filter), pipeline);
+        putIdFirst(upsertedDocument);
 
         if (!bypassDocumentValidation) {
             requireValid(List.of(upsertedDocument));
@@ -681,7 +704,12 @@ public final class InMemoryCollectionStore implements CollectionStore {
     }
 
     @Override
-    public synchronized DeleteManyResult deleteMany(Document filter) {
+    public DeleteManyResult deleteMany(final Document filter) {
+        return deleteMany(filter, CollationSupport.Config.simple());
+    }
+
+    @Override
+    public synchronized DeleteManyResult deleteMany(final Document filter, final CollationSupport.Config collation) {
         pruneExpiredDocuments();
         Document effectiveFilter = filter == null ? new Document() : DocumentCopies.copy(filter);
         QueryMatcher.validate(effectiveFilter);
@@ -690,7 +718,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         Iterator<Document> iterator = documents.iterator();
         while (iterator.hasNext()) {
             Document document = iterator.next();
-            if (QueryMatcher.matches(document, effectiveFilter)) {
+            if (QueryMatcher.matches(document, effectiveFilter, collation)) {
                 iterator.remove();
                 deletedCount++;
                 recordDelete(document);
@@ -779,15 +807,10 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final Document filter,
             final UpdateApplier.ParsedUpdate parsedUpdate,
             final boolean bypassDocumentValidation) {
-        final Document seed = upsertSeed(filter);
-        final Document upsertedDocument = DocumentCopies.copy(seed);
-
-        UpdateApplier.validateApplicableForUpsertInsert(upsertedDocument, parsedUpdate);
+        final Document upsertedDocument =
+                parsedUpdate.replacementStyle() ? UpsertSeed.forReplacement(filter) : UpsertSeed.forUpdate(filter);
         UpdateApplier.applyForUpsertInsert(upsertedDocument, parsedUpdate);
-
-        if (!upsertedDocument.containsKey("_id")) {
-            upsertedDocument.put("_id", new ObjectId());
-        }
+        putIdFirst(upsertedDocument);
 
         if (!bypassDocumentValidation) {
             requireValid(List.of(upsertedDocument));
@@ -799,131 +822,21 @@ public final class InMemoryCollectionStore implements CollectionStore {
         return new UpdateManyResult(0, 0, DocumentCopies.copyAny(upsertedDocument.get("_id")));
     }
 
-    private static Document upsertSeed(final Document filter) {
-        final Document seed = new Document();
-        if (filter == null || filter.isEmpty()) {
-            return seed;
+    /** Creates a missing {@code _id}; the server stores it as the first field. */
+    private static void putIdFirst(final Document document) {
+        final Object id = document.containsKey("_id") ? document.get("_id") : new ObjectId();
+        if (id instanceof List<?> || id instanceof BsonRegularExpression || id instanceof Pattern) {
+            throw UpdateException.invalidIdField(
+                    "The '_id' value cannot be of type " + AggregationExpressions.typeName(id));
         }
-
-        appendUpsertSeed(seed, filter);
-        return seed;
-    }
-
-    private static void appendUpsertSeed(final Document seed, final Map<?, ?> filter) {
-        if (filter == null || filter.isEmpty()) {
+        if (!document.isEmpty() && "_id".equals(document.keySet().iterator().next())) {
             return;
         }
-
-        for (final Map.Entry<?, ?> entry : filter.entrySet()) {
-            if (!(entry.getKey() instanceof String key)) {
-                continue;
-            }
-            if (key == null || key.isEmpty() || key.startsWith("$")) {
-                if ("$and".equals(key)) {
-                    appendUpsertSeedFromAndClauses(seed, entry.getValue());
-                }
-                continue;
-            }
-            if (isOperatorDocument(entry.getValue())) {
-                if (seedFromOperatorFilter(seed, key, entry.getValue())) {
-                    continue;
-                }
-                continue;
-            }
-            setPathValue(seed, key, entry.getValue());
-        }
-    }
-
-    private static void appendUpsertSeedFromAndClauses(final Document seed, final Object clausesValue) {
-        if (!(clausesValue instanceof List<?> clauses)) {
-            return;
-        }
-
-        for (final Object clause : clauses) {
-            if (clause instanceof Map<?, ?> clauseMap) {
-                appendUpsertSeed(seed, clauseMap);
-            }
-        }
-    }
-
-    private static boolean isOperatorDocument(final Object value) {
-        if (!(value instanceof Map<?, ?> mapValue) || mapValue.isEmpty()) {
-            return false;
-        }
-        for (final Object key : mapValue.keySet()) {
-            if (!(key instanceof String fieldName) || !fieldName.startsWith("$")) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean seedFromOperatorFilter(final Document seed, final String key, final Object value) {
-        if (!"_id".equals(key) || !(value instanceof Map<?, ?> operatorMap)) {
-            return false;
-        }
-        final Object typeOperand = operatorMap.get("$type");
-        if (isNullType(typeOperand)) {
-            setPathValue(seed, key, null);
-            return true;
-        }
-
-        if (operatorMap.containsKey("$eq") && operatorMap.get("$eq") == null) {
-            setPathValue(seed, key, null);
-            return true;
-        }
-        return false;
-    }
-
-    private static boolean isNullType(final Object value) {
-        if (value instanceof String textValue) {
-            return "null".equalsIgnoreCase(textValue);
-        }
-        if (value instanceof Number numberValue) {
-            return numberValue.intValue() == 10;
-        }
-        if (value instanceof List<?> listValue) {
-            for (final Object item : listValue) {
-                if (isNullType(item)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static void setPathValue(final Document target, final String path, final Object value) {
-        final String[] segments = path.split("\\.");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> current = (Map<String, Object>) target;
-
-        for (int i = 0; i < segments.length - 1; i++) {
-            final String segment = segments[i];
-            if (segment.isEmpty()) {
-                return;
-            }
-
-            final Object existing = current.get(segment);
-            if (existing == null) {
-                final Document created = new Document();
-                current.put(segment, created);
-                current = created;
-                continue;
-            }
-            if (!(existing instanceof Map<?, ?> mapExisting)) {
-                return;
-            }
-            current = castStringMap(mapExisting);
-        }
-
-        final String leaf = segments[segments.length - 1];
-        if (leaf.isEmpty()) {
-            return;
-        }
-        if (current.containsKey(leaf) && !Objects.deepEquals(current.get(leaf), value)) {
-            return;
-        }
-        current.put(leaf, DocumentCopies.copyAny(value));
+        final Map<String, Object> fields = new LinkedHashMap<>(document);
+        document.clear();
+        document.put("_id", id);
+        fields.remove("_id");
+        document.putAll(fields);
     }
 
     private static String requireNonBlankIndexName(final String name) {
@@ -1231,11 +1144,6 @@ public final class InMemoryCollectionStore implements CollectionStore {
             }
         }
         return current;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> castStringMap(final Map<?, ?> source) {
-        return (Map<String, Object>) source;
     }
 
     private static CollectionState emptyState() {

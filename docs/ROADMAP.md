@@ -70,7 +70,7 @@ Primary measures:
 - close remaining aggregate-stage unsupported surface beyond the current `$merge` terminal subset
 - expand collation semantics beyond current subset (`locale`/`strength`/`caseLevel`)
 - expand TTL runtime behavior beyond the current single-field lazy-prune subset
-- expand update/operator coverage beyond current `arrayFilters` and pipeline-expression subsets (advanced positional updates and remaining expressions)
+- expand update coverage beyond the current pipeline-expression subset
 - expand supported transaction operations in unified suites while preserving deterministic behavior
 
 ## Out of Scope (Current Phase)

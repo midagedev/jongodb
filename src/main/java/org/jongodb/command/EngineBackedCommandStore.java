@@ -354,6 +354,7 @@ public final class EngineBackedCommandStore implements CommandStore {
                 ? engineStore.collection(database, collection)
                 : engineStore.existingCollection(Namespace.of(database, collection));
         if (target == null) {
+            validateUpdate(request);
             return FindAndModifyOutcome.miss();
         }
         if (target instanceof InMemoryCollectionStore memory) {
@@ -365,18 +366,23 @@ public final class EngineBackedCommandStore implements CommandStore {
     @Override
     public UpdateResult update(final String database, final String collection, final List<UpdateRequest> updates) {
         Objects.requireNonNull(updates, "updates");
-        final CollectionStore collectionStore = engineStore.collection(database, collection);
 
         int matchedCount = 0;
         int modifiedCount = 0;
         final List<Upserted> upserted = new ArrayList<>();
         for (int index = 0; index < updates.size(); index++) {
             final UpdateRequest updateRequest = updates.get(index);
+            final CollectionStore collectionStore = updateRequest.upsert()
+                    ? engineStore.collection(database, collection)
+                    : existingOrEmpty(database, collection);
             final Document query = toDocument(Objects.requireNonNull(updateRequest.query(), "query"));
             final List<Document> arrayFilters = new ArrayList<>(updateRequest.arrayFilters().size());
             for (final BsonDocument arrayFilter : updateRequest.arrayFilters()) {
                 arrayFilters.add(toDocument(Objects.requireNonNull(arrayFilter, "arrayFilters entries must not be null")));
             }
+
+            final CollectionStore.WriteOptions options = new CollectionStore.WriteOptions(
+                    List.copyOf(arrayFilters), updateRequest.collation(), null, bypassDocumentValidation);
 
             final UpdateManyResult result;
             if (updateRequest.updatePipeline() != null) {
@@ -385,20 +391,11 @@ public final class EngineBackedCommandStore implements CommandStore {
                     pipeline.add(toDocument(stageValue.asDocument()));
                 }
                 result = collectionStore.updatePipeline(
-                        query,
-                        List.copyOf(pipeline),
-                        updateRequest.multi(),
-                        updateRequest.upsert(),
-                        bypassDocumentValidation);
+                        query, List.copyOf(pipeline), updateRequest.multi(), updateRequest.upsert(), options);
             } else {
                 final Document update = toDocument(Objects.requireNonNull(updateRequest.update(), "update"));
                 result = collectionStore.update(
-                        query,
-                        update,
-                        updateRequest.multi(),
-                        updateRequest.upsert(),
-                        List.copyOf(arrayFilters),
-                        bypassDocumentValidation);
+                        query, update, updateRequest.multi(), updateRequest.upsert(), options);
             }
             matchedCount += toBoundedInt(result.matchedCount());
             modifiedCount += toBoundedInt(result.modifiedCount());
@@ -412,18 +409,18 @@ public final class EngineBackedCommandStore implements CommandStore {
     @Override
     public int delete(final String database, final String collection, final List<DeleteRequest> deletes) {
         Objects.requireNonNull(deletes, "deletes");
-        final CollectionStore collectionStore = engineStore.collection(database, collection);
+        final CollectionStore collectionStore = existingOrEmpty(database, collection);
 
         int deletedCount = 0;
         for (final DeleteRequest deleteRequest : deletes) {
             final Document query = toDocumentOrEmpty(Objects.requireNonNull(deleteRequest.query(), "query"));
             if (deleteRequest.limit() == 0) {
-                final DeleteManyResult result = collectionStore.deleteMany(query);
+                final DeleteManyResult result = collectionStore.deleteMany(query, deleteRequest.collation());
                 deletedCount += toBoundedInt(result.deletedCount());
                 continue;
             }
 
-            final Document firstMatch = firstMatch(collectionStore, query);
+            final Document firstMatch = firstMatch(collectionStore, query, deleteRequest.collation());
             if (firstMatch == null) {
                 continue;
             }
@@ -434,19 +431,29 @@ public final class EngineBackedCommandStore implements CommandStore {
         return deletedCount;
     }
 
+    /** Writes that match nothing must not create the collection, but still check the filter and the update. */
+    private CollectionStore existingOrEmpty(final String database, final String collection) {
+        final CollectionStore existing = engineStore.existingCollection(Namespace.of(database, collection));
+        return existing == null ? new InMemoryEngineStore().collection(database, collection) : existing;
+    }
+
     private FindAndModifyOutcome findAndModifyUpdate(
             final InMemoryCollectionStore memory, final FindAndModifyRequest request) {
         return memory.inLock(() -> {
             final CollationSupport.Config collation = request.collation();
             final Document query = toDocument(Objects.requireNonNull(request.query(), "query"));
+            if (request.upsert()) {
+                InMemoryCollectionStore.validateUpsertQuery(query);
+            }
             final List<BsonDocument> matches = toBsonDocuments(memory.find(query, collation));
             final BsonDocument selected =
                     FindAndModifyCommandHandler.firstMatched(matches, request.sort(), collation);
             if (selected == null) {
                 if (!request.upsert()) {
+                    validateUpdate(request);
                     return FindAndModifyOutcome.miss();
                 }
-                final UpdateManyResult upserted = applyStoredUpdate(memory, request, query, true);
+                final UpdateManyResult upserted = applyStoredUpdate(memory, request, query, query, true);
                 final BsonValue upsertedId = upserted.upserted() ? toBsonValue(upserted.upsertedId()) : null;
                 final BsonDocument after = upserted.upserted()
                         ? firstBson(memory.find(new Document("_id", upserted.upsertedId()), collation))
@@ -455,7 +462,7 @@ public final class EngineBackedCommandStore implements CommandStore {
             }
 
             final Document oneFilter = oneDocumentFilter(toDocument(selected));
-            final UpdateManyResult updated = applyStoredUpdate(memory, request, oneFilter, false);
+            final UpdateManyResult updated = applyStoredUpdate(memory, request, oneFilter, query, false);
             final BsonDocument after = firstBson(memory.find(oneFilter, CollationSupport.Config.simple()));
             final int matched = updated.matchedCount() > 0 ? 1 : 0;
             return new FindAndModifyOutcome(selected, after, matched, matched > 0, null);
@@ -484,20 +491,33 @@ public final class EngineBackedCommandStore implements CommandStore {
             final InMemoryCollectionStore memory,
             final FindAndModifyRequest request,
             final Document filter,
+            final Document query,
             final boolean upsert) {
+        final CollectionStore.WriteOptions options = new CollectionStore.WriteOptions(
+                arrayFilters(request), request.collation(), query, bypassDocumentValidation);
         if (request.updatePipeline() != null) {
             final List<Document> pipeline = new ArrayList<>(request.updatePipeline().size());
             for (final BsonValue stageValue : request.updatePipeline()) {
                 pipeline.add(toDocument(stageValue.asDocument()));
             }
-            return memory.updatePipeline(filter, List.copyOf(pipeline), false, upsert, bypassDocumentValidation);
+            return memory.updatePipeline(filter, List.copyOf(pipeline), false, upsert, options);
         }
+        final Document update = toDocument(Objects.requireNonNull(request.update(), "update"));
+        return memory.update(filter, update, false, upsert, options);
+    }
+
+    private static void validateUpdate(final FindAndModifyRequest request) {
+        if (request.update() != null) {
+            InMemoryCollectionStore.validateUpdate(toDocument(request.update()), arrayFilters(request));
+        }
+    }
+
+    private static List<Document> arrayFilters(final FindAndModifyRequest request) {
         final List<Document> arrayFilters = new ArrayList<>(request.arrayFilters().size());
         for (final BsonDocument arrayFilter : request.arrayFilters()) {
             arrayFilters.add(toDocument(Objects.requireNonNull(arrayFilter, "arrayFilters entries must not be null")));
         }
-        final Document update = toDocument(Objects.requireNonNull(request.update(), "update"));
-        return memory.update(filter, update, false, upsert, List.copyOf(arrayFilters), bypassDocumentValidation);
+        return arrayFilters;
     }
 
     private static List<BsonDocument> toBsonDocuments(final List<Document> documents) {
@@ -574,8 +594,9 @@ public final class EngineBackedCommandStore implements CommandStore {
         return toBsonDocument(new Document("value", value)).get("value");
     }
 
-    private static Document firstMatch(final CollectionStore store, final Document filter) {
-        final List<Document> matches = store.find(filter);
+    private static Document firstMatch(
+            final CollectionStore store, final Document filter, final CollationSupport.Config collation) {
+        final List<Document> matches = store.find(filter, collation);
         if (matches.isEmpty()) {
             return null;
         }

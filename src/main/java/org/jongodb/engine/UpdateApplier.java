@@ -1,18 +1,30 @@
 package org.jongodb.engine;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+import org.bson.BsonRegularExpression;
 import org.bson.BsonTimestamp;
 import org.bson.Document;
 
+/** Parses update documents and applies them; {@link UpdateTree} resolves the paths for every operator. */
 final class UpdateApplier {
+    private static final Pattern ARRAY_FILTER_IDENTIFIER = Pattern.compile("[a-z][a-zA-Z0-9]*");
+    private static final Set<String> PUSH_CLAUSES = Set.of("$each", "$position", "$slice", "$sort");
+    private static final Set<String> LOGICAL_OPERATORS = Set.of("$and", "$or", "$nor");
+    private static final UpdateTree.Modifier NOTHING = (target, context) -> false;
+
     private UpdateApplier() {}
 
     static ParsedUpdate parse(final Document update) {
@@ -20,1306 +32,748 @@ final class UpdateApplier {
     }
 
     static ParsedUpdate parse(final Document update, final List<Document> arrayFilters) {
+        return parse(update, arrayFilters, CollationSupport.Config.simple());
+    }
+
+    static ParsedUpdate parse(
+            final Document update, final List<Document> arrayFilters, final CollationSupport.Config collation) {
         Objects.requireNonNull(update, "update");
-        if (update.isEmpty()) {
-            throw new IllegalArgumentException("update must not be empty");
-        }
-        final ArrayFilterBindings parsedArrayFilters = ArrayFilterBindings.parse(arrayFilters);
+        final Map<String, Predicate<Object>> elementFilters = parseArrayFilters(arrayFilters, collation);
 
-        final boolean operatorStyle = update.keySet().iterator().next().startsWith("$");
-        for (final String key : update.keySet()) {
-            if (key.startsWith("$") != operatorStyle) {
-                throw new IllegalArgumentException(
-                        "update must either be an operator document or a replacement document");
+        if (update.isEmpty() || !update.keySet().iterator().next().startsWith("$")) {
+            for (final String field : update.keySet()) {
+                if (field.startsWith("$")) {
+                    throw UpdateException.dollarPrefixedFieldName("The dollar ($) prefixed field '" + field + "' in '"
+                            + field + "' is not allowed in the context of an update's replacement document. Consider"
+                            + " using an aggregation pipeline with $replaceWith.");
+                }
             }
+            return new ParsedUpdate(null, update, elementFilters, collation);
         }
 
-        if (!operatorStyle) {
-            if (!parsedArrayFilters.isEmpty()) {
-                throw new IllegalArgumentException("arrayFilters is only supported for operator updates");
-            }
-            return ParsedUpdate.replacement(DocumentCopies.copy(update));
-        }
-
-        final List<SetOperation> setOperations = new ArrayList<>();
-        final List<SetOnInsertOperation> setOnInsertOperations = new ArrayList<>();
-        final List<IncOperation> incrementOperations = new ArrayList<>();
-        final List<MinMaxOperation> minMaxOperations = new ArrayList<>();
-        final List<String> unsetOperations = new ArrayList<>();
-        final List<AddToSetOperation> addToSetOperations = new ArrayList<>();
-        final List<ExtraOperation> extraOperations = new ArrayList<>();
-        final List<String> claimedPaths = new ArrayList<>();
-
+        final UpdateTree tree = new UpdateTree();
+        final Set<String> unusedFilters = new HashSet<>(elementFilters.keySet());
         for (final Map.Entry<String, Object> entry : update.entrySet()) {
             final String operator = entry.getKey();
-            final Map<String, Object> definition = readDefinition(operator, entry.getValue(), parsedArrayFilters);
-            validateNoConflictingPaths(definition.keySet(), claimedPaths);
-            switch (operator) {
-                case "$set":
-                    for (final Map.Entry<String, Object> setEntry : definition.entrySet()) {
-                        setOperations.add(new SetOperation(setEntry.getKey(), setEntry.getValue()));
-                    }
-                    break;
-                case "$setOnInsert":
-                    for (final Map.Entry<String, Object> setOnInsertEntry : definition.entrySet()) {
-                        setOnInsertOperations.add(
-                                new SetOnInsertOperation(setOnInsertEntry.getKey(), setOnInsertEntry.getValue()));
-                    }
-                    break;
-                case "$inc":
-                    for (final Map.Entry<String, Object> incEntry : definition.entrySet()) {
-                        final Object delta = incEntry.getValue();
-                        if (!(delta instanceof Number)) {
-                            throw new IllegalArgumentException(
-                                    "$inc value for '" + incEntry.getKey() + "' must be numeric");
-                        }
-                        incrementOperations.add(new IncOperation(incEntry.getKey(), (Number) delta));
-                    }
-                    break;
-                case "$min":
-                case "$max":
-                    for (final Map.Entry<String, Object> minMaxEntry : definition.entrySet()) {
-                        minMaxOperations.add(new MinMaxOperation(
-                                minMaxEntry.getKey(),
-                                minMaxEntry.getValue(),
-                                "$max".equals(operator)));
-                    }
-                    break;
-                case "$unset":
-                    unsetOperations.addAll(definition.keySet());
-                    break;
-                case "$addToSet":
-                    for (final Map.Entry<String, Object> addToSetEntry : definition.entrySet()) {
-                        addToSetOperations.add(
-                                new AddToSetOperation(
-                                        addToSetEntry.getKey(),
-                                        parseAddToSetValues(addToSetEntry.getKey(), addToSetEntry.getValue())));
-                    }
-                    break;
-                case "$push":
-                case "$pull":
-                case "$pullAll":
-                case "$pop":
-                case "$mul":
-                case "$rename":
-                case "$currentDate":
-                    for (final Map.Entry<String, Object> extraEntry : definition.entrySet()) {
-                        final String path = extraEntry.getKey();
-                        final Object spec = parseExtraSpec(operator, path, extraEntry.getValue());
-                        if ("$rename".equals(operator)) {
-                            validateNoConflictingPaths(Set.of((String) spec), claimedPaths);
-                        }
-                        extraOperations.add(new ExtraOperation(operator, path, spec));
-                    }
-                    break;
-                default:
-                    throw new IllegalArgumentException("unsupported update operator: " + operator);
+            if (!isUpdateOperator(operator)) {
+                throw UpdateException.failedToParse("Unknown modifier: " + operator
+                        + ". Expected a valid update modifier or pipeline-style update specified as an array");
             }
-        }
-
-        return ParsedUpdate.operator(
-                setOperations,
-                setOnInsertOperations,
-                incrementOperations,
-                minMaxOperations,
-                unsetOperations,
-                addToSetOperations,
-                extraOperations,
-                parsedArrayFilters);
-    }
-
-    private static void validateNoConflictingPaths(
-            final Set<String> newPaths, final List<String> claimedPaths) {
-        for (final String path : newPaths) {
-            for (final String claimedPath : claimedPaths) {
-                if (path.equals(claimedPath)
-                        || path.startsWith(claimedPath + ".")
-                        || claimedPath.startsWith(path + ".")) {
-                    throw new IllegalArgumentException(
-                            "updating the path '" + path + "' would create a conflict at '" + claimedPath + "'");
+            if (!(entry.getValue() instanceof Map<?, ?> definition)) {
+                throw UpdateException.failedToParse("Modifiers operate on fields but we found type "
+                        + typeName(entry.getValue()) + " instead. For example: {$mod: {<field>: ...}} not {"
+                        + operator + ": " + UpdateTree.describe(entry.getValue()) + "}");
+            }
+            for (final Map.Entry<?, ?> field : definition.entrySet()) {
+                final String path = (String) field.getKey();
+                final String[] segments = UpdateTree.parsePath(path);
+                if ("$rename".equals(operator)) {
+                    addRename(tree, path, segments, field.getValue());
+                    continue;
                 }
+                requireFilters(path, segments, elementFilters, unusedFilters);
+                tree.add(path, segments, parseModifier(operator, path, field.getValue()));
             }
-            claimedPaths.add(path);
         }
+        if (!unusedFilters.isEmpty()) {
+            throw UpdateException.failedToParse("The array filter for identifier '" + unusedFilters.iterator().next()
+                    + "' was not used in the update " + UpdateTree.describe(update));
+        }
+        return new ParsedUpdate(tree, null, elementFilters, collation);
     }
 
-    static void validateApplicable(final Document document, final ParsedUpdate update) {
-        validateApplicable(document, update, false);
-    }
-
-    static void validateApplicableForUpsertInsert(final Document document, final ParsedUpdate update) {
-        validateApplicable(document, update, true);
-    }
-
-    private static void validateApplicable(
-            final Document document, final ParsedUpdate update, final boolean includeSetOnInsert) {
-        Objects.requireNonNull(document, "document");
-        Objects.requireNonNull(update, "update");
-
-        if (update.replacementStyle()) {
-            validateReplacementApplicable(document, update.replacementDocument());
-            return;
-        }
-
-        for (final SetOperation operation : update.setOperations()) {
-            ensureWritablePath(document, operation.path(), update.arrayFilterBindings());
-        }
-        if (includeSetOnInsert) {
-            for (final SetOnInsertOperation operation : update.setOnInsertOperations()) {
-                ensureWritablePath(document, operation.path(), update.arrayFilterBindings());
-            }
-        }
-        for (final IncOperation operation : update.incrementOperations()) {
-            ensureWritablePath(document, operation.path(), update.arrayFilterBindings());
-
-            final PathLookup target = lookupPath(document, operation.path());
-            if (target.exists() && !(target.value() instanceof Number)) {
-                throw new IllegalArgumentException(
-                        "$inc target for '" + operation.path() + "' must be numeric");
-            }
-        }
-        for (final MinMaxOperation operation : update.minMaxOperations()) {
-            ensureWritablePath(document, operation.path(), update.arrayFilterBindings());
-        }
-        for (final AddToSetOperation operation : update.addToSetOperations()) {
-            ensureWritablePath(document, operation.path(), update.arrayFilterBindings());
-
-            final PathLookup target = lookupPath(document, operation.path());
-            if (target.exists() && !(target.value() instanceof List<?>)) {
-                throw new IllegalArgumentException(
-                        "$addToSet target for '" + operation.path() + "' must be an array");
-            }
-        }
-        for (final ExtraOperation operation : update.extraOperations()) {
-            validateExtraApplicable(document, operation, update.arrayFilterBindings());
-        }
-    }
-
-    private static void validateExtraApplicable(
-            final Document document, final ExtraOperation operation, final ArrayFilterBindings bindings) {
-        final String path = operation.path();
-        ensureWritablePath(document, path, bindings);
-        final PathLookup target = lookupPath(document, path);
-        switch (operation.operator()) {
-            case "$push", "$pull", "$pullAll", "$pop" -> {
-                if (target.exists() && !(target.value() instanceof List<?>)) {
-                    throw new IllegalArgumentException(
-                            operation.operator() + " target for '" + path + "' must be an array");
-                }
-            }
-            case "$mul" -> {
-                if (target.exists() && !(target.value() instanceof Number)) {
-                    throw new IllegalArgumentException("$mul target for '" + path + "' must be numeric");
-                }
-            }
-            case "$rename" -> ensureWritablePath(document, (String) operation.spec(), bindings);
-            default -> {}
-        }
-    }
-
+    /** Applies an update to an existing document; returns whether the server would report it as modified. */
     static boolean apply(final Document document, final ParsedUpdate update) {
-        return apply(document, update, false);
+        return apply(document, update, null, false);
+    }
+
+    static boolean apply(final Document document, final ParsedUpdate update, final String matchedIndex) {
+        return apply(document, update, matchedIndex, false);
     }
 
     static boolean applyForUpsertInsert(final Document document, final ParsedUpdate update) {
-        return apply(document, update, true);
+        return apply(document, update, null, true);
     }
 
     private static boolean apply(
-            final Document document, final ParsedUpdate update, final boolean includeSetOnInsert) {
+            final Document document, final ParsedUpdate update, final String matchedIndex, final boolean insert) {
         Objects.requireNonNull(document, "document");
         Objects.requireNonNull(update, "update");
-
         if (update.replacementStyle()) {
-            return applyReplacement(document, update.replacementDocument());
+            return applyReplacement(document, update.replacement);
         }
 
-        boolean modified = false;
-
-        for (final SetOperation operation : update.setOperations()) {
-            modified |= applySet(document, operation.path(), operation.value(), update.arrayFilterBindings());
+        final UpdateTree.Context context =
+                new UpdateTree.Context(matchedIndex, update.elementFilters, insert, update.collation);
+        if (!update.tree.touches("_id") || !document.containsKey("_id")) {
+            return update.tree.apply(document, context);
         }
-        if (includeSetOnInsert) {
-            for (final SetOnInsertOperation operation : update.setOnInsertOperations()) {
-                modified |= applySet(document, operation.path(), operation.value(), update.arrayFilterBindings());
-            }
+        final Object id = DocumentCopies.copyAny(document.get("_id"));
+        final boolean modified = update.tree.apply(document, context);
+        if (!document.containsKey("_id") || !identical(id, document.get("_id"))) {
+            throw immutableId();
         }
-        for (final IncOperation operation : update.incrementOperations()) {
-            modified |= applyIncrement(document, operation.path(), operation.delta());
-        }
-        for (final MinMaxOperation operation : update.minMaxOperations()) {
-            modified |= applyMinMax(document, operation);
-        }
-        for (final String path : update.unsetOperations()) {
-            modified |= applyUnset(document, path, update.arrayFilterBindings());
-        }
-        for (final AddToSetOperation operation : update.addToSetOperations()) {
-            modified |= applyAddToSet(document, operation.path(), operation.values());
-        }
-        for (final ExtraOperation operation : update.extraOperations()) {
-            modified |= applyExtra(document, operation);
-        }
-
         return modified;
     }
 
-    private static Object parseExtraSpec(final String operator, final String path, final Object raw) {
-        switch (operator) {
-            case "$push":
-                return parsePushSpec(path, raw);
-            case "$pull":
-                return DocumentCopies.copyAny(raw);
-            case "$pullAll":
-                if (!(raw instanceof List<?> items)) {
-                    throw new IllegalArgumentException("$pullAll value for '" + path + "' must be an array");
-                }
-                return List.copyOf(items.stream().map(DocumentCopies::copyAny).toList());
-            case "$pop":
-                if (!(raw instanceof Number n) || (n.doubleValue() != 1d && n.doubleValue() != -1d)) {
-                    throw new IllegalArgumentException("$pop value for '" + path + "' must be 1 or -1");
-                }
-                return n.intValue();
-            case "$mul":
-                if (!(raw instanceof Number)) {
-                    throw new IllegalArgumentException("$mul value for '" + path + "' must be numeric");
-                }
-                return raw;
-            case "$rename":
-                if (!(raw instanceof String target)) {
-                    throw new IllegalArgumentException("$rename target for '" + path + "' must be a string");
-                }
-                parsePath(target);
-                if (target.equals(path) || target.startsWith(path + ".") || path.startsWith(target + ".")) {
-                    throw new IllegalArgumentException(
-                            "$rename source '" + path + "' must differ from and not overlap target '" + target + "'");
-                }
-                return target;
-            default:
-                return parseCurrentDateTimestamp(path, raw);
-        }
-    }
-
-    private static Boolean parseCurrentDateTimestamp(final String path, final Object raw) {
-        if (raw instanceof Boolean) {
-            return Boolean.FALSE;
-        }
-        if (raw instanceof Map<?, ?> map && map.size() == 1 && map.containsKey("$type")) {
-            final Object type = map.get("$type");
-            if ("date".equals(type)) {
-                return Boolean.FALSE;
-            }
-            if ("timestamp".equals(type)) {
-                return Boolean.TRUE;
-            }
-        }
-        throw new IllegalArgumentException(
-                "$currentDate value for '" + path + "' must be a boolean or {$type: 'date'|'timestamp'}");
-    }
-
-    private static PushSpec parsePushSpec(final String path, final Object raw) {
-        if (!(raw instanceof Map<?, ?> map) || !map.containsKey("$each")) {
-            if (raw instanceof Map<?, ?> m
-                    && (m.containsKey("$position") || m.containsKey("$slice") || m.containsKey("$sort"))) {
-                throw new IllegalArgumentException("$push modifiers for '" + path + "' require $each");
-            }
-            return new PushSpec(List.of(DocumentCopies.copyAny(raw)), null, null, null);
-        }
-        for (final Object key : map.keySet()) {
-            if (!Set.of("$each", "$position", "$slice", "$sort").contains(key)) {
-                throw new IllegalArgumentException("unrecognized $push modifier '" + key + "' for '" + path + "'");
-            }
-        }
-        if (!(map.get("$each") instanceof List<?> each)) {
-            throw new IllegalArgumentException("$push.$each for '" + path + "' must be an array");
-        }
-        final List<Object> values = new ArrayList<>(each.size());
-        for (final Object item : each) {
-            values.add(DocumentCopies.copyAny(item));
-        }
-        final Integer position = map.containsKey("$position") ? pushInteger(path, "$position", map) : null;
-        final Integer slice = map.containsKey("$slice") ? pushInteger(path, "$slice", map) : null;
-        Object sort = null;
-        if (map.containsKey("$sort")) {
-            sort = map.get("$sort");
-            if (sort instanceof Number n) {
-                sort = sortDirection(path, n);
-            } else if (sort instanceof Map<?, ?> fields && !fields.isEmpty()) {
-                final Map<String, Integer> spec = new LinkedHashMap<>();
-                for (final Map.Entry<?, ?> field : fields.entrySet()) {
-                    if (!(field.getKey() instanceof String name) || !(field.getValue() instanceof Number n)) {
-                        throw new IllegalArgumentException("$push.$sort for '" + path + "' must map fields to 1 or -1");
-                    }
-                    spec.put(name, sortDirection(path, n));
-                }
-                sort = spec;
-            } else {
-                throw new IllegalArgumentException("$push.$sort for '" + path + "' must be 1, -1 or a sort document");
-            }
-        }
-        return new PushSpec(values, position, slice, sort);
-    }
-
-    private static int pushInteger(final String path, final String modifier, final Map<?, ?> map) {
-        final Object value = map.get(modifier);
-        if (!(value instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue())) {
-            throw new IllegalArgumentException("$push." + modifier + " for '" + path + "' must be an integer");
-        }
-        return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, n.longValue()));
-    }
-
-    private static int sortDirection(final String path, final Number value) {
-        if (value.doubleValue() != 1d && value.doubleValue() != -1d) {
-            throw new IllegalArgumentException("$push.$sort for '" + path + "' must use 1 or -1");
-        }
-        return value.intValue();
-    }
-
-    private static boolean applyExtra(final Document document, final ExtraOperation operation) {
-        final String path = operation.path();
-        switch (operation.operator()) {
-            case "$push":
-                return applyPush(document, path, (PushSpec) operation.spec());
-            case "$rename":
-                return applyRename(document, path, (String) operation.spec());
-            case "$mul":
-                return applyMultiply(document, path, (Number) operation.spec());
-            case "$currentDate":
-                return applyCurrentDate(document, path, (Boolean) operation.spec());
-            default:
-                break;
-        }
-
-        final PathLookup target = lookupPath(document, path);
-        if (!target.exists()) {
-            return false;
-        }
-        final List<Object> list = castList((List<?>) target.value());
-        switch (operation.operator()) {
-            case "$pull":
-                return list.removeIf(item -> matchesPull(item, operation.spec()));
-            case "$pullAll":
-                return list.removeIf(item -> containsByMongoEquality(castList((List<?>) operation.spec()), item));
-            default:
-                if (list.isEmpty()) {
-                    return false;
-                }
-                list.remove((Integer) operation.spec() == 1 ? list.size() - 1 : 0);
-                return true;
-        }
-    }
-
-    private static boolean matchesPull(final Object item, final Object condition) {
-        if (condition instanceof Map<?, ?> map) {
-            final boolean operatorCondition = map.keySet().stream().anyMatch(k -> k instanceof String s && s.startsWith("$"));
-            if (operatorCondition) {
-                return QueryMatcher.matches(new Document("v", item), new Document("v", condition));
-            }
-            return item instanceof Map<?, ?> && matchesArrayFilter(item, new Document(castMap(map)));
-        }
-        return MongoValueComparator.equals(item, condition);
-    }
-
-    private static boolean applyPush(final Document document, final String path, final PushSpec spec) {
-        final Map<String, Object> parent = getOrCreateParent(document, path);
-        final String leaf = leaf(path);
-        final boolean created = !parent.containsKey(leaf);
-        final List<Object> target;
-        if (created) {
-            target = new ArrayList<>();
-            parent.put(leaf, target);
-        } else {
-            target = castList((List<?>) parent.get(leaf));
-        }
-        final List<Object> before = new ArrayList<>(target);
-
-        final int size = target.size();
-        final int index = spec.position() == null
-                ? size
-                : spec.position() >= 0 ? Math.min(spec.position(), size) : Math.max(size + spec.position(), 0);
-        for (final Object value : spec.values()) {
-            target.add(index + target.size() - size, DocumentCopies.copyAny(value));
-        }
-
-        if (spec.sort() instanceof Integer direction) {
-            target.sort((a, b) -> direction * MongoValueComparator.compare(a, b));
-        } else if (spec.sort() instanceof Map<?, ?> fields) {
-            Comparator<Object> comparator = (a, b) -> 0;
-            for (final Map.Entry<?, ?> field : fields.entrySet()) {
-                final String name = (String) field.getKey();
-                final int direction = (Integer) field.getValue();
-                comparator = comparator.thenComparing((a, b) ->
-                        direction * MongoValueComparator.compare(sortKey(a, name), sortKey(b, name)));
-            }
-            target.sort(comparator);
-        }
-
-        if (spec.slice() != null) {
-            final int slice = spec.slice();
-            final int len = target.size();
-            if (slice >= 0 && slice < len) {
-                target.subList(slice, len).clear();
-            } else if (slice < 0 && -(long) slice < len) {
-                target.subList(0, len + slice).clear();
-            }
-        }
-        return created || !valueEquals(before, target);
-    }
-
-    private static Object sortKey(final Object element, final String fieldPath) {
-        if (!(element instanceof Document document)) {
-            throw new IllegalArgumentException("$push.$sort by field requires document elements");
-        }
-        final PathLookup lookup = lookupPath(document, fieldPath);
-        return lookup.exists() ? lookup.value() : null;
-    }
-
-    private static boolean applyRename(final Document document, final String source, final String target) {
-        final Map<String, Object> sourceParent = findParent(document, source);
-        final String sourceLeaf = leaf(source);
-        if (sourceParent == null || !sourceParent.containsKey(sourceLeaf)) {
-            return false;
-        }
-        final Object value = sourceParent.remove(sourceLeaf);
-        final Map<String, Object> targetParent = getOrCreateParent(document, target);
-        targetParent.put(leaf(target), value);
-        return true;
-    }
-
-    private static boolean applyMultiply(final Document document, final String path, final Number factor) {
-        final Map<String, Object> parent = getOrCreateParent(document, path);
-        final String leaf = leaf(path);
-        final Object current = parent.containsKey(leaf) ? parent.get(leaf) : (Object) 0;
-        final Number product = BsonNumbers.multiply((Number) current, factor);
-        requireWholeResult("$mul", path, (Number) current, factor, product);
-        if (parent.containsKey(leaf) && valueEquals(current, product)) {
-            return false;
-        }
-        parent.put(leaf, product);
-        return true;
-    }
-
-    private static boolean applyCurrentDate(final Document document, final String path, final boolean timestamp) {
-        final long now = System.currentTimeMillis();
-        final Object value = timestamp ? new BsonTimestamp((int) (now / 1000), 1) : new Date(now);
-        getOrCreateParent(document, path).put(leaf(path), value);
-        return true;
-    }
-
-    // Integer arithmetic that leaves the long range is an error in an update, not a switch to double.
-    private static void requireWholeResult(
-            final String operator, final String path, final Number current, final Number operand, final Number result) {
-        if (result instanceof Double && !isFloating(current) && !isFloating(operand)) {
-            throw new IllegalArgumentException("Failed to apply " + operator + " operations to current value ("
-                    + current + ") for '" + path + "': the result is outside the range of a long");
-        }
-    }
-
-    private static List<Object> parseAddToSetValues(final String path, final Object rawValue) {
-        if (!(rawValue instanceof Map<?, ?> mapValue) || !mapValue.containsKey("$each")) {
-            return List.of(DocumentCopies.copyAny(rawValue));
-        }
-
-        if (mapValue.size() != 1) {
-            throw new IllegalArgumentException("$addToSet for '" + path + "' only supports $each");
-        }
-
-        final Object eachValue = mapValue.get("$each");
-        if (!(eachValue instanceof List<?> eachList)) {
-            throw new IllegalArgumentException("$addToSet.$each for '" + path + "' must be an array");
-        }
-
-        final List<Object> values = new ArrayList<>(eachList.size());
-        for (final Object item : eachList) {
-            values.add(DocumentCopies.copyAny(item));
-        }
-        return List.copyOf(values);
-    }
-
-    private static void validateReplacementApplicable(final Document current, final Document replacement) {
-        if (!current.containsKey("_id") || !replacement.containsKey("_id")) {
-            return;
-        }
-
-        if (!valueEquals(current.get("_id"), replacement.get("_id"))) {
-            throw new IllegalArgumentException("replacement update cannot change immutable field '_id'");
-        }
+    private static UpdateException immutableId() {
+        return UpdateException.immutableField(
+                "Performing an update on the path '_id' would modify the immutable field '_id'");
     }
 
     private static boolean applyReplacement(final Document document, final Document replacement) {
-        final Document next = DocumentCopies.copy(replacement);
-
-        if (!next.containsKey("_id") && document.containsKey("_id")) {
-            next.put("_id", DocumentCopies.copyAny(document.get("_id")));
+        final Document next = new Document();
+        if (replacement.containsKey("_id")) {
+            final Object id = replacement.get("_id");
+            // Numbers of another type are the same _id, and the replacement's type wins.
+            if (document.containsKey("_id") && !MongoValueComparator.equals(document.get("_id"), id)) {
+                throw UpdateException.immutableField("After applying the update, the (immutable) field '_id' was found"
+                        + " to have been altered to _id: " + UpdateTree.describe(id));
+            }
+            next.put("_id", DocumentCopies.copyAny(id));
+        } else if (document.containsKey("_id")) {
+            next.put("_id", document.get("_id"));
         }
-
-        if (document.containsKey("_id")
-                && next.containsKey("_id")
-                && !valueEquals(document.get("_id"), next.get("_id"))) {
-            throw new IllegalArgumentException("replacement update cannot change immutable field '_id'");
+        for (final Map.Entry<String, Object> field : replacement.entrySet()) {
+            if (!"_id".equals(field.getKey())) {
+                next.put(field.getKey(), DocumentCopies.copyAny(field.getValue()));
+            }
         }
-
-        if (valueEquals(document, next)) {
+        if (identical(document, next)) {
             return false;
         }
-
         document.clear();
         document.putAll(next);
         return true;
     }
 
-    private static Map<String, Object> readDefinition(
-            final String operator, final Object rawDefinition, final ArrayFilterBindings arrayFilterBindings) {
-        if (!(rawDefinition instanceof Map<?, ?>)) {
-            throw new IllegalArgumentException(operator + " definition must be a document");
+    private static Map<String, Predicate<Object>> parseArrayFilters(
+            final List<Document> arrayFilters, final CollationSupport.Config collation) {
+        if (arrayFilters == null || arrayFilters.isEmpty()) {
+            return Map.of();
         }
-
-        final Map<String, Object> definition = new LinkedHashMap<>();
-        for (final Map.Entry<?, ?> entry : ((Map<?, ?>) rawDefinition).entrySet()) {
-            if (!(entry.getKey() instanceof String)) {
-                throw new IllegalArgumentException(operator + " field path must be a string");
+        final Map<String, Predicate<Object>> filters = new HashMap<>();
+        for (final Document filter : arrayFilters) {
+            final String identifier = arrayFilterIdentifier(filter, null);
+            if (identifier == null) {
+                throw UpdateException.failedToParse(
+                        "Cannot use an expression without a top-level field name in arrayFilters");
             }
-            final String fieldPath = (String) entry.getKey();
-            validateSupportedPathForOperator(fieldPath, operator, arrayFilterBindings);
-            definition.put(fieldPath, entry.getValue());
-        }
-        return definition;
-    }
-
-    private static void validateSupportedPathForOperator(
-            final String fieldPath, final String operator, final ArrayFilterBindings arrayFilterBindings) {
-        final boolean arrayFilterPath = pathContainsArrayFilter(fieldPath);
-        if (arrayFilterPath && !"$set".equals(operator) && !"$unset".equals(operator)) {
-            throw new IllegalArgumentException(
-                    "arrayFilters currently support only $set/$unset for path '" + fieldPath + "'");
-        }
-        parsePath(fieldPath, arrayFilterBindings.identifiers(), arrayFilterPath);
-    }
-
-    private static boolean applySet(
-            final Document document,
-            final String path,
-            final Object value,
-            final ArrayFilterBindings arrayFilterBindings) {
-        if (pathContainsArrayFilter(path)) {
-            return applySetWithArrayFilters(document, path, value, arrayFilterBindings);
-        }
-        return applySetWithoutArrayFilters(document, path, value);
-    }
-
-    private static boolean applySetWithoutArrayFilters(final Document document, final String path, final Object value) {
-        final Map<String, Object> parent = getOrCreateParent(document, path);
-        final String leaf = leaf(path);
-
-        final Object nextValue = DocumentCopies.copyAny(value);
-        final boolean hadLeaf = parent.containsKey(leaf);
-        final Object currentValue = parent.get(leaf);
-
-        if (hadLeaf && valueEquals(currentValue, nextValue)) {
-            return false;
-        }
-
-        parent.put(leaf, nextValue);
-        return true;
-    }
-
-    private static boolean applySetWithArrayFilters(
-            final Document document,
-            final String path,
-            final Object value,
-            final ArrayFilterBindings arrayFilterBindings) {
-        if (arrayFilterBindings.isEmpty()) {
-            throw new IllegalArgumentException("arrayFilters must be specified for path '" + path + "'");
-        }
-        final String[] segments = parsePath(path, arrayFilterBindings.identifiers(), true);
-        return applySetWithArrayFilters(document, path, segments, 0, value, arrayFilterBindings);
-    }
-
-    private static boolean applySetWithArrayFilters(
-            final Object current,
-            final String path,
-            final String[] segments,
-            final int segmentIndex,
-            final Object value,
-            final ArrayFilterBindings arrayFilterBindings) {
-        final String segment = segments[segmentIndex];
-        final boolean leaf = segmentIndex == segments.length - 1;
-
-        if (isArrayFilterSegment(segment)) {
-            if (!(current instanceof List<?> listValue)) {
-                throw new IllegalArgumentException(
-                        "cannot update path '" + path + "' through non-array segment '" + segment + "'");
+            if (!ARRAY_FILTER_IDENTIFIER.matcher(identifier).matches()) {
+                throw UpdateException.badValue("Error parsing array filter :: caused by :: The top-level field name"
+                        + " must be an alphanumeric string beginning with a lowercase letter, found '" + identifier
+                        + "'");
             }
-            final List<Object> list = castList(listValue);
-            final Document arrayFilter = arrayFilterBindings.filterFor(arrayFilterIdentifier(segment));
-            boolean modified = false;
-            for (int i = 0; i < list.size(); i++) {
-                final Object item = list.get(i);
-                if (!matchesArrayFilter(item, arrayFilter)) {
-                    continue;
-                }
-                if (leaf) {
-                    final Object nextValue = DocumentCopies.copyAny(value);
-                    if (valueEquals(item, nextValue)) {
-                        continue;
+            rejectInvalidCondition(filter);
+            final Predicate<Object> condition =
+                    element -> QueryMatcher.matches(new Document(identifier, element), filter, collation);
+            if (filters.put(identifier, condition) != null) {
+                throw UpdateException.failedToParse(
+                        "Found multiple array filters with the same top-level field name " + identifier);
+            }
+        }
+        return filters;
+    }
+
+    // The matcher checks operators as it evaluates them; this makes a bad one fail even when no element is tested.
+    private static void rejectInvalidCondition(final Document filter) {
+        QueryMatcher.matches(new Document(), filter);
+    }
+
+    private static String arrayFilterIdentifier(final Map<?, ?> filter, final String known) {
+        String identifier = known;
+        for (final Map.Entry<?, ?> entry : filter.entrySet()) {
+            final String key = (String) entry.getKey();
+            if (LOGICAL_OPERATORS.contains(key) && entry.getValue() instanceof List<?> clauses) {
+                for (final Object clause : clauses) {
+                    if (clause instanceof Map<?, ?> clauseMap) {
+                        identifier = arrayFilterIdentifier(clauseMap, identifier);
                     }
-                    list.set(i, nextValue);
-                    modified = true;
-                    continue;
                 }
-                modified |= applySetWithArrayFilters(item, path, segments, segmentIndex + 1, value, arrayFilterBindings);
-            }
-            return modified;
-        }
-
-        if (!(current instanceof Map<?, ?> mapValue)) {
-            throw new IllegalArgumentException(
-                    "cannot update path '" + path + "' through non-document segment '" + segment + "'");
-        }
-
-        final Map<String, Object> map = castMap(mapValue);
-        if (leaf) {
-            final Object nextValue = DocumentCopies.copyAny(value);
-            if (map.containsKey(segment) && valueEquals(map.get(segment), nextValue)) {
-                return false;
-            }
-            map.put(segment, nextValue);
-            return true;
-        }
-
-        final String nextSegment = segments[segmentIndex + 1];
-        if (!map.containsKey(segment)) {
-            if (isArrayFilterSegment(nextSegment)) {
-                return false;
-            }
-            final Document created = new Document();
-            map.put(segment, created);
-            return applySetWithArrayFilters(created, path, segments, segmentIndex + 1, value, arrayFilterBindings);
-        }
-
-        final Object next = map.get(segment);
-        if (isArrayFilterSegment(nextSegment)) {
-            if (!(next instanceof List<?>)) {
-                throw new IllegalArgumentException(
-                        "cannot update path '" + path + "' through non-array segment '" + segment + "'");
-            }
-            return applySetWithArrayFilters(next, path, segments, segmentIndex + 1, value, arrayFilterBindings);
-        }
-        if (!(next instanceof Map<?, ?>)) {
-            throw new IllegalArgumentException(
-                    "cannot update path '" + path + "' through non-document segment '" + segment + "'");
-        }
-        return applySetWithArrayFilters(next, path, segments, segmentIndex + 1, value, arrayFilterBindings);
-    }
-
-    private static boolean applyIncrement(final Document document, final String path, final Number delta) {
-        final Map<String, Object> parent = getOrCreateParent(document, path);
-        final String leaf = leaf(path);
-
-        if (!parent.containsKey(leaf)) {
-            parent.put(leaf, delta);
-            return true;
-        }
-
-        final Object currentValue = parent.get(leaf);
-        if (!(currentValue instanceof Number)) {
-            throw new IllegalArgumentException("$inc target for '" + path + "' must be numeric");
-        }
-
-        final Number updatedValue = BsonNumbers.add((Number) currentValue, delta);
-        requireWholeResult("$inc", path, (Number) currentValue, delta, updatedValue);
-        if (valueEquals(currentValue, updatedValue)) {
-            return false;
-        }
-
-        parent.put(leaf, updatedValue);
-        return true;
-    }
-
-    private static boolean applyMinMax(final Document document, final MinMaxOperation operation) {
-        final Map<String, Object> parent = getOrCreateParent(document, operation.path());
-        final String leaf = leaf(operation.path());
-        final Object candidate = DocumentCopies.copyAny(operation.value());
-
-        if (!parent.containsKey(leaf)) {
-            parent.put(leaf, candidate);
-            return true;
-        }
-
-        final Object current = parent.get(leaf);
-        final int comparison = MongoValueComparator.compare(candidate, current);
-        final boolean replace = operation.maximum() ? comparison > 0 : comparison < 0;
-        if (!replace) {
-            return false;
-        }
-        parent.put(leaf, candidate);
-        return true;
-    }
-
-    private static boolean applyUnset(
-            final Document document, final String path, final ArrayFilterBindings arrayFilterBindings) {
-        if (pathContainsArrayFilter(path)) {
-            return applyUnsetWithArrayFilters(document, path, arrayFilterBindings);
-        }
-        return applyUnsetWithoutArrayFilters(document, path);
-    }
-
-    private static boolean applyUnsetWithoutArrayFilters(final Document document, final String path) {
-        final Map<String, Object> parent = findParent(document, path);
-        if (parent == null) {
-            return false;
-        }
-
-        final String leaf = leaf(path);
-        if (!parent.containsKey(leaf)) {
-            return false;
-        }
-
-        parent.remove(leaf);
-        return true;
-    }
-
-    private static boolean applyUnsetWithArrayFilters(
-            final Document document, final String path, final ArrayFilterBindings arrayFilterBindings) {
-        if (arrayFilterBindings.isEmpty()) {
-            throw new IllegalArgumentException("arrayFilters must be specified for path '" + path + "'");
-        }
-        final String[] segments = parsePath(path, arrayFilterBindings.identifiers(), true);
-        return applyUnsetWithArrayFilters(document, path, segments, 0, arrayFilterBindings);
-    }
-
-    private static boolean applyUnsetWithArrayFilters(
-            final Object current,
-            final String path,
-            final String[] segments,
-            final int segmentIndex,
-            final ArrayFilterBindings arrayFilterBindings) {
-        final String segment = segments[segmentIndex];
-        final boolean leaf = segmentIndex == segments.length - 1;
-
-        if (isArrayFilterSegment(segment)) {
-            if (!(current instanceof List<?> listValue)) {
-                return false;
-            }
-            final List<Object> list = castList(listValue);
-            final Document arrayFilter = arrayFilterBindings.filterFor(arrayFilterIdentifier(segment));
-            boolean modified = false;
-            for (int i = 0; i < list.size(); i++) {
-                final Object item = list.get(i);
-                if (!matchesArrayFilter(item, arrayFilter)) {
-                    continue;
-                }
-                if (leaf) {
-                    if (item == null) {
-                        continue;
-                    }
-                    list.set(i, null);
-                    modified = true;
-                    continue;
-                }
-                modified |= applyUnsetWithArrayFilters(item, path, segments, segmentIndex + 1, arrayFilterBindings);
-            }
-            return modified;
-        }
-
-        if (!(current instanceof Map<?, ?> mapValue)) {
-            return false;
-        }
-        final Map<String, Object> map = castMap(mapValue);
-        if (leaf) {
-            if (!map.containsKey(segment)) {
-                return false;
-            }
-            map.remove(segment);
-            return true;
-        }
-        if (!map.containsKey(segment)) {
-            return false;
-        }
-
-        final Object next = map.get(segment);
-        return applyUnsetWithArrayFilters(next, path, segments, segmentIndex + 1, arrayFilterBindings);
-    }
-
-    private static boolean applyAddToSet(final Document document, final String path, final List<Object> values) {
-        final Map<String, Object> parent = getOrCreateParent(document, path);
-        final String leaf = leaf(path);
-
-        final List<Object> targetList;
-        if (!parent.containsKey(leaf)) {
-            targetList = new ArrayList<>();
-            parent.put(leaf, targetList);
-        } else {
-            final Object existing = parent.get(leaf);
-            if (!(existing instanceof List<?> existingList)) {
-                throw new IllegalArgumentException("$addToSet target for '" + path + "' must be an array");
-            }
-            targetList = castList(existingList);
-        }
-
-        boolean modified = false;
-        for (final Object rawValue : values) {
-            final Object copiedValue = DocumentCopies.copyAny(rawValue);
-            if (!containsByMongoEquality(targetList, copiedValue)) {
-                targetList.add(copiedValue);
-                modified = true;
-            }
-        }
-        return modified;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Object> castList(final List<?> source) {
-        return (List<Object>) source;
-    }
-
-    private static boolean containsByMongoEquality(final List<Object> values, final Object candidate) {
-        for (final Object value : values) {
-            if (MongoValueComparator.equals(value, candidate)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static void ensureWritablePath(
-            final Document document, final String path, final ArrayFilterBindings arrayFilterBindings) {
-        if (pathContainsArrayFilter(path)) {
-            parsePath(path, arrayFilterBindings.identifiers(), true);
-            return;
-        }
-        final String[] segments = parsePath(path);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> current = (Map<String, Object>) document;
-
-        for (int i = 0; i < segments.length - 1; i++) {
-            final String segment = segments[i];
-            if (!current.containsKey(segment)) {
-                return;
-            }
-
-            final Object next = current.get(segment);
-            if (!(next instanceof Map<?, ?>)) {
-                throw new IllegalArgumentException(
-                        "cannot update path '"
-                                + path
-                                + "' through non-document segment '"
-                                + segment
-                                + "'");
-            }
-
-            current = castMap((Map<?, ?>) next);
-        }
-    }
-
-    private static PathLookup lookupPath(final Document document, final String path) {
-        final String[] segments = parsePath(path);
-        Object current = document;
-
-        for (int i = 0; i < segments.length; i++) {
-            if (!(current instanceof Map<?, ?>)) {
-                return PathLookup.missing();
-            }
-
-            final Map<?, ?> map = (Map<?, ?>) current;
-            final String segment = segments[i];
-            if (!map.containsKey(segment)) {
-                return PathLookup.missing();
-            }
-
-            final Object value = map.get(segment);
-            if (i == segments.length - 1) {
-                return PathLookup.existing(value);
-            }
-
-            current = value;
-        }
-
-        return PathLookup.missing();
-    }
-
-    private static Map<String, Object> getOrCreateParent(final Document document, final String path) {
-        final String[] segments = parsePath(path);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> current = (Map<String, Object>) document;
-
-        for (int i = 0; i < segments.length - 1; i++) {
-            final String segment = segments[i];
-            if (!current.containsKey(segment)) {
-                final Document created = new Document();
-                current.put(segment, created);
-                current = created;
                 continue;
             }
-
-            final Object next = current.get(segment);
-            if (!(next instanceof Map<?, ?>)) {
-                throw new IllegalArgumentException(
-                        "cannot update path '"
-                                + path
-                                + "' through non-document segment '"
-                                + segment
-                                + "'");
+            if ("$expr".equals(key)) {
+                throw UpdateException.queryFeatureNotAllowed(
+                        "Error parsing array filter :: caused by :: $expr is not allowed in this context");
             }
-            current = castMap((Map<?, ?>) next);
+            final int dot = key.indexOf('.');
+            final String field = dot < 0 ? key : key.substring(0, dot);
+            if (identifier != null && !identifier.equals(field)) {
+                throw UpdateException.failedToParse("Error parsing array filter :: caused by :: Expected a single"
+                        + " top-level field name, found '" + identifier + "' and '" + field + "'");
+            }
+            identifier = field;
         }
-
-        return current;
+        return identifier;
     }
 
-    private static Map<String, Object> findParent(final Document document, final String path) {
-        final String[] segments = parsePath(path);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> current = (Map<String, Object>) document;
-
-        for (int i = 0; i < segments.length - 1; i++) {
-            final String segment = segments[i];
-            if (!current.containsKey(segment)) {
-                return null;
-            }
-
-            final Object next = current.get(segment);
-            if (!(next instanceof Map<?, ?>)) {
-                return null;
-            }
-
-            current = castMap((Map<?, ?>) next);
-        }
-
-        return current;
-    }
-
-    private static String[] parsePath(final String fieldPath) {
-        return parsePath(fieldPath, Set.of(), false);
-    }
-
-    private static String[] parsePath(
-            final String fieldPath,
-            final Set<String> arrayFilterIdentifiers,
-            final boolean allowArrayFilterSegments) {
-        if (fieldPath == null || fieldPath.isBlank()) {
-            throw new IllegalArgumentException("field path must not be blank");
-        }
-
-        final String[] segments = fieldPath.split("\\.");
+    private static void requireFilters(
+            final String path,
+            final String[] segments,
+            final Map<String, Predicate<Object>> filters,
+            final Set<String> unusedFilters) {
         for (final String segment : segments) {
-            if (segment.isEmpty()) {
-                throw new IllegalArgumentException("field path must not contain empty segments");
-            }
-            if ("$".equals(segment) || "$[]".equals(segment)) {
-                throw new IllegalArgumentException(
-                        "positional and array filter updates are not supported for path '" + fieldPath + "'");
-            }
-            if (!isArrayFilterSegment(segment)) {
-                if (segment.contains("$[") || segment.contains("]")) {
-                    throw new IllegalArgumentException(
-                            "invalid array filter identifier segment in path '" + fieldPath + "'");
-                }
+            if (!UpdateTree.isArrayFilter(segment)) {
                 continue;
             }
-
-            if (!allowArrayFilterSegments) {
-                throw new IllegalArgumentException(
-                        "positional and array filter updates are not supported for path '" + fieldPath + "'");
+            final String identifier = UpdateTree.arrayFilterIdentifier(segment);
+            if (!identifier.isEmpty() && !filters.containsKey(identifier)) {
+                throw UpdateException.badValue(
+                        "No array filter found for identifier '" + identifier + "' in path '" + path + "'");
             }
-            final String identifier = arrayFilterIdentifier(segment);
-            if (identifier.isEmpty() || !isValidArrayFilterIdentifier(identifier)) {
-                throw new IllegalArgumentException("invalid array filter identifier '" + identifier + "'");
-            }
-            if (arrayFilterIdentifiers.isEmpty()) {
-                throw new IllegalArgumentException("arrayFilters must be specified for path '" + fieldPath + "'");
-            }
-            if (!arrayFilterIdentifiers.contains(identifier)) {
-                throw new IllegalArgumentException("no array filter found for identifier '" + identifier + "'");
-            }
+            unusedFilters.remove(identifier);
         }
-        return segments;
     }
 
-    private static String leaf(final String path) {
-        final String[] segments = parsePath(path);
-        return segments[segments.length - 1];
+    private static boolean isUpdateOperator(final String operator) {
+        return switch (operator) {
+            case "$set", "$setOnInsert", "$unset", "$inc", "$mul", "$min", "$max", "$rename", "$currentDate", "$push",
+                    "$addToSet", "$pull", "$pullAll", "$pop", "$bit" -> true;
+            default -> false;
+        };
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> castMap(final Map<?, ?> value) {
-        return (Map<String, Object>) value;
-    }
-
-    private static boolean pathContainsArrayFilter(final String path) {
-        if (path == null) {
-            return false;
-        }
-        for (final String segment : path.split("\\.")) {
-            if (isArrayFilterSegment(segment)) {
-                return true;
+    private static UpdateTree.Modifier parseModifier(final String operator, final String path, final Object argument) {
+        return switch (operator) {
+            case "$set" -> (target, context) -> set(target, argument);
+            case "$setOnInsert" -> (target, context) -> context.insert() && set(target, argument);
+            case "$unset" -> (target, context) -> unset(target);
+            case "$inc", "$mul" -> parseArithmetic(operator, path, argument);
+            case "$min", "$max" -> {
+                final int sign = "$max".equals(operator) ? 1 : -1;
+                yield (target, context) -> !(target.exists()
+                                && sign * MongoValueComparator.compare(argument, target.value(), context.collation())
+                                        <= 0)
+                        && write(target, DocumentCopies.copyAny(argument));
             }
-        }
-        return false;
-    }
-
-    private static boolean isArrayFilterSegment(final String segment) {
-        return segment.startsWith("$[") && segment.endsWith("]");
-    }
-
-    private static String arrayFilterIdentifier(final String segment) {
-        if (!isArrayFilterSegment(segment) || segment.length() <= 3) {
-            return "";
-        }
-        return segment.substring(2, segment.length() - 1);
-    }
-
-    private static boolean isValidArrayFilterIdentifier(final String identifier) {
-        if (identifier == null || identifier.isEmpty()) {
-            return false;
-        }
-        final char first = identifier.charAt(0);
-        if (!(Character.isLetter(first) || first == '_')) {
-            return false;
-        }
-        for (int i = 1; i < identifier.length(); i++) {
-            final char c = identifier.charAt(i);
-            if (!(Character.isLetterOrDigit(c) || c == '_')) {
-                return false;
+            case "$currentDate" -> parseCurrentDate(argument);
+            case "$push" -> parsePush(argument);
+            case "$addToSet" -> parseAddToSet(argument);
+            case "$pull" -> parsePull(argument);
+            case "$pullAll" -> {
+                if (!(argument instanceof List<?> values)) {
+                    throw UpdateException.badValue(
+                            "$pullAll requires an array argument but was given a " + typeName(argument));
+                }
+                yield (target, context) ->
+                        removeElements(target, element -> contains(values, element, context.collation()));
             }
-        }
+            case "$pop" -> parsePop(path, argument);
+            case "$bit" -> parseBit(argument);
+            default -> throw new IllegalStateException("unhandled update operator: " + operator);
+        };
+    }
+
+    private static boolean set(final UpdateTree.Target target, final Object value) {
+        return !(target.exists() && identical(target.value(), value)) && write(target, DocumentCopies.copyAny(value));
+    }
+
+    private static boolean write(final UpdateTree.Target target, final Object value) {
+        target.set(value);
         return true;
     }
 
-    private static boolean matchesArrayFilter(final Object candidate, final Document filter) {
-        if (filter == null) {
+    private static boolean unset(final UpdateTree.Target target) {
+        if (!target.exists()) {
             return false;
         }
-        if (candidate instanceof Document documentCandidate) {
-            return QueryMatcher.matches(documentCandidate, filter);
-        }
-        if (!(candidate instanceof Map<?, ?> mapCandidate)) {
-            return false;
-        }
+        target.remove();
+        return true;
+    }
 
-        final Document wrappedCandidate = new Document();
-        for (final Map.Entry<?, ?> entry : mapCandidate.entrySet()) {
-            if (entry.getKey() instanceof String key) {
-                wrappedCandidate.put(key, entry.getValue());
+    private static UpdateTree.Modifier parseArithmetic(
+            final String operator, final String path, final Object argument) {
+        final boolean multiply = "$mul".equals(operator);
+        if (!(argument instanceof Number operand)) {
+            throw UpdateException.typeMismatch("Cannot " + (multiply ? "multiply" : "increment")
+                    + " with non-numeric argument: {" + path + ": " + UpdateTree.describe(argument) + "}");
+        }
+        return (target, context) -> {
+            if (!target.exists()) {
+                return write(target, multiply ? BsonNumbers.multiply(0, operand) : operand);
             }
-        }
-        return QueryMatcher.matches(wrappedCandidate, filter);
+            if (!(target.value() instanceof Number current)) {
+                throw UpdateException.typeMismatch("Cannot apply " + operator + " to a value of non-numeric type. {"
+                        + target.describeDocumentId() + "} has the field '" + target.path() + "' of non-numeric type "
+                        + typeName(target.value()));
+            }
+            final Number result =
+                    multiply ? BsonNumbers.multiply(current, operand) : BsonNumbers.add(current, operand);
+            // Integer arithmetic that leaves the long range is an error in an update, not a switch to double.
+            if (result instanceof Double && !isFractional(current) && !isFractional(operand)) {
+                throw UpdateException.badValue("Failed to apply " + operator + " operations to current value ("
+                        + current + ") for document {" + target.describeDocumentId() + "}");
+            }
+            return !identical(current, result) && write(target, result);
+        };
     }
 
-    private static boolean valueEquals(final Object left, final Object right) {
-        return Objects.deepEquals(left, right);
-    }
-
-    private static boolean isFloating(final Number value) {
+    private static boolean isFractional(final Number value) {
         return BsonNumbers.isFloating(value) || BsonNumbers.isDecimal(value);
     }
 
+    private static UpdateTree.Modifier parseBit(final Object argument) {
+        if (!(argument instanceof Map<?, ?> operations)) {
+            throw UpdateException.badValue("The $bit modifier is not compatible with a " + typeName(argument)
+                    + ". You must pass in an embedded document: {$bit: {field: {and/or/xor: #}}");
+        }
+        if (operations.isEmpty()) {
+            throw UpdateException.badValue("You must pass in at least one bitwise operation. The format is: {$bit:"
+                    + " {field: {and/or/xor: #}}");
+        }
+        for (final Map.Entry<?, ?> operation : operations.entrySet()) {
+            if (!Set.of("and", "or", "xor").contains(operation.getKey())) {
+                throw UpdateException.badValue("The $bit modifier only supports 'and', 'or', and 'xor', not '"
+                        + operation.getKey() + "' which is an unknown operator");
+            }
+            if (!isInteger(operation.getValue())) {
+                throw UpdateException.badValue("The $bit modifier field must be an Integer(32/64 bit); a '"
+                        + typeName(operation.getValue()) + "' is not supported here");
+            }
+        }
+        return (target, context) -> {
+            final boolean exists = target.exists();
+            final Object current = exists ? target.value() : 0;
+            if (!isInteger(current)) {
+                throw UpdateException.badValue("Cannot apply $bit to a value of non-integral type."
+                        + target.describeDocumentId() + " has the field " + target.path() + " of non-integer type "
+                        + typeName(current));
+            }
+            long bits = ((Number) current).longValue();
+            boolean wide = current instanceof Long;
+            for (final Map.Entry<?, ?> operation : operations.entrySet()) {
+                final long mask = ((Number) operation.getValue()).longValue();
+                wide |= operation.getValue() instanceof Long;
+                bits = switch ((String) operation.getKey()) {
+                    case "and" -> bits & mask;
+                    case "or" -> bits | mask;
+                    default -> bits ^ mask;
+                };
+            }
+            final Object result = wide ? (Object) bits : (Object) (int) bits;
+            return !(exists && identical(current, result)) && write(target, result);
+        };
+    }
+
+    private static boolean isInteger(final Object value) {
+        return value instanceof Integer || value instanceof Long;
+    }
+
+    private static UpdateTree.Modifier parseCurrentDate(final Object argument) {
+        final boolean timestamp;
+        if (argument instanceof Boolean) {
+            timestamp = false;
+        } else if (argument instanceof Map<?, ?> options) {
+            for (final Object option : options.keySet()) {
+                if (!"$type".equals(option)) {
+                    throw UpdateException.badValue("Unrecognized $currentDate option: " + option);
+                }
+            }
+            timestamp = "timestamp".equals(options.get("$type"));
+            if (!timestamp && !"date".equals(options.get("$type"))) {
+                throw UpdateException.badValue("The '$type' string field is required to be 'date' or 'timestamp':"
+                        + " {$currentDate: {field : {$type: 'date'}}}");
+            }
+        } else {
+            throw UpdateException.badValue(typeName(argument) + " is not valid type for $currentDate. Please use a"
+                    + " boolean ('true') or a $type expression ({$type: 'timestamp/date'}).");
+        }
+        return (target, context) -> {
+            final long now = System.currentTimeMillis();
+            return write(target, timestamp ? new BsonTimestamp((int) (now / 1000), 1) : new Date(now));
+        };
+    }
+
+    private static void addRename(
+            final UpdateTree tree, final String source, final String[] sourceSegments, final Object argument) {
+        if (!(argument instanceof String destination)) {
+            throw UpdateException.badValue("The 'to' field for $rename must be a string: " + source + ": "
+                    + UpdateTree.describe(argument));
+        }
+        tree.add(source, sourceSegments, NOTHING);
+        final String[] destinationSegments = UpdateTree.parsePath(destination);
+        if (UpdateTree.isDynamic(sourceSegments)) {
+            throw UpdateException.badValue("The source field for $rename may not be dynamic: " + source);
+        }
+        if (UpdateTree.isDynamic(destinationSegments)) {
+            throw UpdateException.badValue("The destination field for $rename may not be dynamic: " + destination);
+        }
+        if (source.equals(destination)) {
+            throw UpdateException.badValue("The source and target field for $rename must differ: " + source + ": \""
+                    + destination + "\"");
+        }
+        if (source.startsWith(destination + ".") || destination.startsWith(source + ".")) {
+            throw UpdateException.badValue("The source and target field for $rename must not be on the same path: "
+                    + source + ": \"" + destination + "\"");
+        }
+        tree.add(destination, destinationSegments, (target, context) -> rename(target, source, sourceSegments));
+    }
+
+    private static boolean rename(
+            final UpdateTree.Target destination, final String sourcePath, final String[] sourceSegments) {
+        UpdateTree.Target source = destination.root();
+        for (final String segment : sourceSegments) {
+            final UpdateTree.Target child = source.child(segment);
+            if (!child.exists()) {
+                final Object container = source.value();
+                if (source.exists()
+                        && !(container instanceof Map<?, ?>)
+                        && !(container instanceof List<?> && UpdateTree.arrayIndex(segment) >= 0)) {
+                    throw UpdateException.pathNotViable("cannot use the part (" + lastSegment(source) + " of "
+                            + sourcePath + ") to traverse the element ({" + source.describe() + "})");
+                }
+                return false;
+            }
+            source = child;
+        }
+        rejectArrayAncestor("source", source);
+        rejectArrayAncestor("destination", destination);
+        final Object value = source.value();
+        if ("_id".equals(destination.path()) && destination.exists()) {
+            throw immutableId();
+        }
+        destination.set(value);
+        source.remove();
+        return true;
+    }
+
+    private static String lastSegment(final UpdateTree.Target target) {
+        final String path = target.path();
+        return path.substring(path.lastIndexOf('.') + 1);
+    }
+
+    private static void rejectArrayAncestor(final String role, final UpdateTree.Target target) {
+        for (UpdateTree.Target ancestor = target.parent(); ancestor != null; ancestor = ancestor.parent()) {
+            if (ancestor.value() instanceof List<?>) {
+                throw UpdateException.badValue("The " + role + " field cannot be an array element, '" + target.path()
+                        + "' in doc with " + target.describeDocumentId() + " has an array field called '"
+                        + lastSegment(ancestor) + "'");
+            }
+        }
+    }
+
+    private static UpdateTree.Modifier parsePush(final Object argument) {
+        if (!(argument instanceof Map<?, ?> clauses) || !clauses.containsKey("$each")) {
+            final PushSpec single = new PushSpec(Collections.singletonList(argument), null, null, null);
+            return (target, context) -> push(target, single, context.collation());
+        }
+        for (final Object clause : clauses.keySet()) {
+            if (!PUSH_CLAUSES.contains(clause)) {
+                throw UpdateException.badValue("Unrecognized clause in $push: " + clause);
+            }
+        }
+        if (!(clauses.get("$each") instanceof List<?> values)) {
+            throw UpdateException.badValue("The argument to $each in $push must be an array but it was of type: "
+                    + typeName(clauses.get("$each")));
+        }
+        final PushSpec spec = new PushSpec(
+                values,
+                pushInteger(clauses, "$position"),
+                pushInteger(clauses, "$slice"),
+                clauses.containsKey("$sort") ? parsePushSort(clauses.get("$sort")) : null);
+        return (target, context) -> push(target, spec, context.collation());
+    }
+
+    private static Integer pushInteger(final Map<?, ?> clauses, final String clause) {
+        if (!clauses.containsKey(clause)) {
+            return null;
+        }
+        final Object value = clauses.get(clause);
+        if (!(value instanceof Number number)
+                || !BsonNumbers.isFinite(number)
+                || BsonNumbers.toDouble(number) != Math.rint(BsonNumbers.toDouble(number))) {
+            throw UpdateException.badValue("The value for " + clause
+                    + " must be an integer value but was given type: " + typeName(value));
+        }
+        return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, (long) BsonNumbers.toDouble(number)));
+    }
+
+    /** Sort directions by field path; the empty path stands for the whole element. */
+    private static Map<String, Integer> parsePushSort(final Object sort) {
+        if (sort instanceof Number) {
+            return Map.of("", sortDirection(sort, "The $sort element value must be either 1 or -1"));
+        }
+        if (!(sort instanceof Map<?, ?> pattern)) {
+            throw UpdateException.badValue("The $sort is invalid: use 1/-1 to sort the whole element, or"
+                    + " {field:1/-1} to sort embedded fields");
+        }
+        if (pattern.isEmpty()) {
+            throw UpdateException.badValue("The sort pattern is empty when it should be a set of fields.");
+        }
+        final Map<String, Integer> directions = new LinkedHashMap<>();
+        for (final Map.Entry<?, ?> field : pattern.entrySet()) {
+            final String path = (String) field.getKey();
+            if (path.isEmpty()) {
+                throw UpdateException.badValue("The sort field cannot be empty");
+            }
+            if (path.startsWith(".") || path.endsWith(".") || path.contains("..")) {
+                throw UpdateException.badValue("The sort field is a dotted field but has an empty part: " + path);
+            }
+            directions.put(path, sortDirection(field.getValue(), "The sort element value must be either 1 or -1"));
+        }
+        return directions;
+    }
+
+    private static int sortDirection(final Object value, final String message) {
+        if (!(value instanceof Number number) || Math.abs(BsonNumbers.toDouble(number)) != 1d) {
+            throw UpdateException.badValue(message);
+        }
+        return (int) BsonNumbers.toDouble(number);
+    }
+
+    private static boolean push(
+            final UpdateTree.Target target, final PushSpec spec, final CollationSupport.Config collation) {
+        final boolean exists = target.exists();
+        final List<Object> list;
+        if (!exists) {
+            list = new ArrayList<>(spec.values().size());
+        } else if (target.value() instanceof List<?> current) {
+            list = new ArrayList<>(current);
+        } else {
+            throw UpdateException.badValue("The field '" + target.path() + "' must be an array but is of type "
+                    + typeName(target.value()) + " in document {" + target.describeDocumentId() + "}");
+        }
+
+        final int size = list.size();
+        final int index = spec.position() == null
+                ? size
+                : spec.position() >= 0 ? Math.min(spec.position(), size) : Math.max(size + spec.position(), 0);
+        final List<Object> added = new ArrayList<>(spec.values().size());
+        for (final Object value : spec.values()) {
+            added.add(DocumentCopies.copyAny(value));
+        }
+        list.addAll(index, added);
+        if (spec.sort() != null) {
+            list.sort(elementOrder(spec.sort(), collation));
+        }
+        final int length = list.size();
+        if (spec.slice() != null) {
+            final int slice = spec.slice();
+            if (slice >= 0 && slice < length) {
+                list.subList(slice, length).clear();
+            } else if (slice < 0 && -(long) slice < length) {
+                list.subList(0, length + slice).clear();
+            }
+        }
+        if (exists && added.isEmpty() && spec.sort() == null && list.size() == length) {
+            return false;
+        }
+        return write(target, list);
+    }
+
+    private static Comparator<Object> elementOrder(
+            final Map<String, Integer> directions, final CollationSupport.Config collation) {
+        return (left, right) -> {
+            for (final Map.Entry<String, Integer> direction : directions.entrySet()) {
+                final String path = direction.getKey();
+                final int order = path.isEmpty()
+                        ? MongoValueComparator.compare(left, right, collation)
+                        : MongoValueComparator.compare(sortKey(left, path), sortKey(right, path), collation);
+                if (order != 0) {
+                    return order * direction.getValue();
+                }
+            }
+            return 0;
+        };
+    }
+
+    // An element that is not a document, or a path through an array without an index, sorts as null.
+    private static Object sortKey(final Object element, final String path) {
+        if (!(element instanceof Document document)) {
+            return null;
+        }
+        UpdateTree.Target target = new UpdateTree.Target(document);
+        for (final String segment : path.split("\\.")) {
+            target = target.child(segment);
+        }
+        return target.exists() ? target.value() : null;
+    }
+
+    private static UpdateTree.Modifier parseAddToSet(final Object argument) {
+        final List<?> values;
+        if (argument instanceof Map<?, ?> clauses
+                && !clauses.isEmpty()
+                && "$each".equals(clauses.keySet().iterator().next())) {
+            if (!(clauses.get("$each") instanceof List<?> each)) {
+                throw UpdateException.typeMismatch("The argument to $each in $addToSet must be an array but it was of"
+                        + " type " + typeName(clauses.get("$each")));
+            }
+            if (clauses.size() > 1) {
+                throw UpdateException.badValue(
+                        "Found unexpected fields after $each in $addToSet: " + UpdateTree.describe(argument));
+            }
+            values = each;
+        } else {
+            values = Collections.singletonList(argument);
+        }
+        return (target, context) -> addToSet(target, values, context.collation());
+    }
+
+    private static boolean addToSet(
+            final UpdateTree.Target target, final List<?> values, final CollationSupport.Config collation) {
+        final boolean exists = target.exists();
+        if (exists && !(target.value() instanceof List<?>)) {
+            throw UpdateException.badValue("Cannot apply $addToSet to non-array field. Field named '"
+                    + lastSegment(target) + "' has non-array type " + typeName(target.value()));
+        }
+        final List<Object> list = exists ? new ArrayList<>((List<?>) target.value()) : new ArrayList<>();
+        final int size = list.size();
+        for (final Object value : values) {
+            if (!contains(list, value, collation)) {
+                list.add(DocumentCopies.copyAny(value));
+            }
+        }
+        return !(exists && list.size() == size) && write(target, list);
+    }
+
+    private static boolean contains(
+            final List<?> values, final Object candidate, final CollationSupport.Config collation) {
+        for (final Object value : values) {
+            if (MongoValueComparator.compare(value, candidate, collation) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static UpdateTree.Modifier parsePull(final Object argument) {
+        if (argument instanceof BsonRegularExpression || argument instanceof Pattern) {
+            return pullMatching(new Document("v", argument));
+        }
+        if (!(argument instanceof Map<?, ?> condition)) {
+            final List<Object> value = Collections.singletonList(argument);
+            return (target, context) ->
+                    removeElements(target, element -> contains(value, element, context.collation()));
+        }
+        final String first = condition.isEmpty() ? "" : (String) condition.keySet().iterator().next();
+        if (first.startsWith("$") && !LOGICAL_OPERATORS.contains(first)) {
+            if ("$not".equals(first)) {
+                throw UpdateException.badValue("unknown top level operator: $not. If you are trying to negate an"
+                        + " entire expression, use $nor.");
+            }
+            for (final Object operator : condition.keySet()) {
+                if (!((String) operator).startsWith("$")) {
+                    throw UpdateException.badValue("unknown operator: " + operator);
+                }
+            }
+            return pullMatching(new Document("v", argument));
+        }
+        final Document filter = new Document(UpdateTree.asFields(condition));
+        rejectInvalidCondition(filter);
+        return (target, context) -> removeElements(
+                target,
+                element -> element instanceof Document document
+                        && QueryMatcher.matches(document, filter, context.collation()));
+    }
+
+    private static UpdateTree.Modifier pullMatching(final Document filter) {
+        rejectInvalidCondition(filter);
+        return (target, context) -> removeElements(
+                target, element -> QueryMatcher.matches(new Document("v", element), filter, context.collation()));
+    }
+
+    private static boolean removeElements(final UpdateTree.Target target, final Predicate<Object> condition) {
+        if (!target.exists()) {
+            target.requireViable(target.path());
+            return false;
+        }
+        if (!(target.value() instanceof List<?> current)) {
+            throw UpdateException.badValue("Cannot apply $pull to a non-array value");
+        }
+        final List<Object> kept = new ArrayList<>(current);
+        return kept.removeIf(condition) && write(target, kept);
+    }
+
+    private static UpdateTree.Modifier parsePop(final String path, final Object argument) {
+        if (!(argument instanceof Number number)) {
+            throw UpdateException.failedToParse(
+                    "Expected a number in: " + path + ": " + UpdateTree.describe(argument));
+        }
+        final double end = BsonNumbers.toDouble(number);
+        if (end != 1d && end != -1d) {
+            throw UpdateException.failedToParse("$pop expects 1 or -1, found: " + number);
+        }
+        return (target, context) -> {
+            if (!target.exists()) {
+                target.requireViable(target.path());
+                return false;
+            }
+            if (!(target.value() instanceof List<?> current)) {
+                throw UpdateException.typeMismatch("Path '" + target.path()
+                        + "' contains an element of non-array type '" + typeName(target.value()) + "'");
+            }
+            if (current.isEmpty()) {
+                return false;
+            }
+            return write(
+                    target,
+                    new ArrayList<>(end > 0
+                            ? current.subList(0, current.size() - 1)
+                            : current.subList(1, current.size())));
+        };
+    }
+
+    /** Same BSON: field order and number types count, unlike {@link MongoValueComparator#equals}. */
+    private static boolean identical(final Object left, final Object right) {
+        if (left instanceof Map<?, ?> leftMap && right instanceof Map<?, ?> rightMap) {
+            if (leftMap.size() != rightMap.size()) {
+                return false;
+            }
+            final Iterator<? extends Map.Entry<?, ?>> rightEntries = rightMap.entrySet().iterator();
+            for (final Map.Entry<?, ?> entry : leftMap.entrySet()) {
+                final Map.Entry<?, ?> other = rightEntries.next();
+                if (!entry.getKey().equals(other.getKey()) || !identical(entry.getValue(), other.getValue())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (left instanceof List<?> leftList && right instanceof List<?> rightList) {
+            if (leftList.size() != rightList.size()) {
+                return false;
+            }
+            final Iterator<?> rightItems = rightList.iterator();
+            for (final Object item : leftList) {
+                if (!identical(item, rightItems.next())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return Objects.deepEquals(left, right);
+    }
+
+    private static String typeName(final Object value) {
+        return AggregationExpressions.typeName(value);
+    }
+
+    private record PushSpec(List<?> values, Integer position, Integer slice, Map<String, Integer> sort) {}
+
+    /** Either an operator tree or a replacement document. */
     static final class ParsedUpdate {
-        private final List<SetOperation> setOperations;
-        private final List<SetOnInsertOperation> setOnInsertOperations;
-        private final List<IncOperation> incrementOperations;
-        private final List<MinMaxOperation> minMaxOperations;
-        private final List<String> unsetOperations;
-        private final List<AddToSetOperation> addToSetOperations;
-        private final List<ExtraOperation> extraOperations;
-        private final Document replacementDocument;
-        private final ArrayFilterBindings arrayFilterBindings;
+        private final UpdateTree tree;
+        private final Document replacement;
+        private final Map<String, Predicate<Object>> elementFilters;
+        private final CollationSupport.Config collation;
 
         private ParsedUpdate(
-                final List<SetOperation> setOperations,
-                final List<SetOnInsertOperation> setOnInsertOperations,
-                final List<IncOperation> incrementOperations,
-                final List<MinMaxOperation> minMaxOperations,
-                final List<String> unsetOperations,
-                final List<AddToSetOperation> addToSetOperations,
-                final List<ExtraOperation> extraOperations,
-                final Document replacementDocument,
-                final ArrayFilterBindings arrayFilterBindings) {
-            this.setOperations = List.copyOf(setOperations);
-            this.setOnInsertOperations = List.copyOf(setOnInsertOperations);
-            this.incrementOperations = List.copyOf(incrementOperations);
-            this.minMaxOperations = List.copyOf(minMaxOperations);
-            this.unsetOperations = List.copyOf(unsetOperations);
-            this.addToSetOperations = List.copyOf(addToSetOperations);
-            this.extraOperations = List.copyOf(extraOperations);
-            this.replacementDocument = replacementDocument == null ? null : DocumentCopies.copy(replacementDocument);
-            this.arrayFilterBindings = Objects.requireNonNull(arrayFilterBindings, "arrayFilterBindings");
-        }
-
-        static ParsedUpdate operator(
-                final List<SetOperation> setOperations,
-                final List<SetOnInsertOperation> setOnInsertOperations,
-                final List<IncOperation> incrementOperations,
-                final List<MinMaxOperation> minMaxOperations,
-                final List<String> unsetOperations,
-                final List<AddToSetOperation> addToSetOperations,
-                final List<ExtraOperation> extraOperations,
-                final ArrayFilterBindings arrayFilterBindings) {
-            return new ParsedUpdate(
-                    setOperations,
-                    setOnInsertOperations,
-                    incrementOperations,
-                    minMaxOperations,
-                    unsetOperations,
-                    addToSetOperations,
-                    extraOperations,
-                    null,
-                    arrayFilterBindings);
-        }
-
-        static ParsedUpdate replacement(final Document replacementDocument) {
-            return new ParsedUpdate(
-                    List.of(),
-                    List.of(),
-                    List.of(),
-                    List.of(),
-                    List.of(),
-                    List.of(),
-                    List.of(),
-                    replacementDocument,
-                    ArrayFilterBindings.empty());
+                final UpdateTree tree,
+                final Document replacement,
+                final Map<String, Predicate<Object>> elementFilters,
+                final CollationSupport.Config collation) {
+            this.tree = tree;
+            this.replacement = replacement;
+            this.elementFilters = elementFilters;
+            this.collation = collation;
         }
 
         boolean replacementStyle() {
-            return replacementDocument != null;
+            return replacement != null;
         }
 
-        Document replacementDocument() {
-            return replacementDocument == null ? null : DocumentCopies.copy(replacementDocument);
-        }
-
-        List<SetOperation> setOperations() {
-            return Collections.unmodifiableList(setOperations);
-        }
-
-        List<SetOnInsertOperation> setOnInsertOperations() {
-            return Collections.unmodifiableList(setOnInsertOperations);
-        }
-
-        List<IncOperation> incrementOperations() {
-            return Collections.unmodifiableList(incrementOperations);
-        }
-
-        List<MinMaxOperation> minMaxOperations() {
-            return Collections.unmodifiableList(minMaxOperations);
-        }
-
-        List<String> unsetOperations() {
-            return Collections.unmodifiableList(unsetOperations);
-        }
-
-        List<AddToSetOperation> addToSetOperations() {
-            return Collections.unmodifiableList(addToSetOperations);
-        }
-
-        List<ExtraOperation> extraOperations() {
-            return Collections.unmodifiableList(extraOperations);
-        }
-
-        ArrayFilterBindings arrayFilterBindings() {
-            return arrayFilterBindings;
-        }
-    }
-
-    private static final class ArrayFilterBindings {
-        private static final ArrayFilterBindings EMPTY = new ArrayFilterBindings(Map.of());
-
-        private final Map<String, Document> bindings;
-
-        private ArrayFilterBindings(final Map<String, Document> bindings) {
-            this.bindings = Map.copyOf(bindings);
-        }
-
-        static ArrayFilterBindings empty() {
-            return EMPTY;
-        }
-
-        static ArrayFilterBindings parse(final List<Document> arrayFilters) {
-            if (arrayFilters == null || arrayFilters.isEmpty()) {
-                return EMPTY;
-            }
-
-            final Map<String, Document> parsed = new LinkedHashMap<>();
-            for (final Document arrayFilter : arrayFilters) {
-                if (arrayFilter == null || arrayFilter.isEmpty()) {
-                    throw new IllegalArgumentException("arrayFilters entries must be non-empty documents");
-                }
-
-                String identifier = null;
-                final Document normalizedFilter = new Document();
-                for (final Map.Entry<String, Object> entry : arrayFilter.entrySet()) {
-                    final String key = entry.getKey();
-                    final int separator = key.indexOf('.');
-                    if (separator <= 0 || separator == key.length() - 1) {
-                        throw new IllegalArgumentException(
-                                "arrayFilters entries must use '<identifier>.<fieldPath>' keys");
-                    }
-
-                    final String candidateIdentifier = key.substring(0, separator);
-                    if (!isValidArrayFilterIdentifier(candidateIdentifier)) {
-                        throw new IllegalArgumentException(
-                                "invalid array filter identifier '" + candidateIdentifier + "'");
-                    }
-                    if (identifier == null) {
-                        identifier = candidateIdentifier;
-                    } else if (!identifier.equals(candidateIdentifier)) {
-                        throw new IllegalArgumentException(
-                                "arrayFilters entries must reference a single identifier");
-                    }
-
-                    final String fieldPath = key.substring(separator + 1);
-                    parsePath(fieldPath);
-                    normalizedFilter.put(fieldPath, DocumentCopies.copyAny(entry.getValue()));
-                }
-
-                if (identifier == null || normalizedFilter.isEmpty()) {
-                    throw new IllegalArgumentException("arrayFilters entries must not be empty");
-                }
-                if (parsed.containsKey(identifier)) {
-                    throw new IllegalArgumentException("duplicate array filter identifier '" + identifier + "'");
-                }
-                parsed.put(identifier, normalizedFilter);
-            }
-            return new ArrayFilterBindings(parsed);
-        }
-
-        boolean isEmpty() {
-            return bindings.isEmpty();
-        }
-
-        Set<String> identifiers() {
-            return bindings.keySet();
-        }
-
-        Document filterFor(final String identifier) {
-            final Document filter = bindings.get(identifier);
-            if (filter == null) {
-                throw new IllegalArgumentException("no array filter found for identifier '" + identifier + "'");
-            }
-            return filter;
-        }
-    }
-
-    private record SetOperation(String path, Object value) {}
-
-    private record SetOnInsertOperation(String path, Object value) {}
-
-    private record IncOperation(String path, Number delta) {}
-
-    private record MinMaxOperation(String path, Object value, boolean maximum) {}
-
-    private record AddToSetOperation(String path, List<Object> values) {}
-
-    private record ExtraOperation(String operator, String path, Object spec) {}
-
-    private record PushSpec(List<Object> values, Integer position, Integer slice, Object sort) {}
-
-    private record PathLookup(boolean exists, Object value) {
-        static PathLookup missing() {
-            return new PathLookup(false, null);
-        }
-
-        static PathLookup existing(final Object value) {
-            return new PathLookup(true, value);
+        /** Whether a path uses {@code $}, so that the matched array index has to be found. */
+        boolean positional() {
+            return tree != null && tree.hasPositional();
         }
     }
 }

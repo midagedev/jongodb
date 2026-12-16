@@ -84,7 +84,8 @@ public final class DeleteCommandHandler implements CommandHandler {
                         "The limit field in delete objects must be 0 or 1. Got " + limit);
             }
 
-            deletes.add(new CommandStore.DeleteRequest(query, limit));
+            deletes.add(new CommandStore.DeleteRequest(
+                    query, limit, CrudCommandOptionValidator.collationOrSimple(deleteSpec, "collation")));
         }
 
         final boolean ordered = !command.containsKey("ordered") || command.getBoolean("ordered").getValue();
@@ -92,6 +93,7 @@ public final class DeleteCommandHandler implements CommandHandler {
         final BsonArray writeErrors = new BsonArray();
         for (int index = 0; index < deletes.size() && (writeErrors.isEmpty() || !ordered); index++) {
             try {
+                IndexHint.resolve(store, database, collection, deletesArray.get(index).asDocument());
                 deletedCount += store.delete(database, collection, List.of(deletes.get(index)));
             } catch (final RuntimeException exception) {
                 final BsonDocument error = CommandExceptionMapper.fromWriteFailure(exception);

@@ -2,7 +2,6 @@ package org.jongodb.command;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import org.bson.BsonArray;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
@@ -11,11 +10,6 @@ import org.bson.BsonString;
 import org.bson.BsonValue;
 
 public final class UpdateCommandHandler implements CommandHandler {
-    private static final Set<String> SUPPORTED_OPERATORS =
-            Set.of(
-                    "$set", "$setOnInsert", "$inc", "$min", "$max", "$unset", "$addToSet", "$push", "$pull",
-                    "$pullAll", "$pop", "$mul", "$rename", "$currentDate");
-
     private final CommandStore store;
 
     public UpdateCommandHandler(final CommandStore store) {
@@ -119,30 +113,35 @@ public final class UpdateCommandHandler implements CommandHandler {
                 upsert = upsertValue.asBoolean().getValue();
             }
 
-            final UpdateArrayFiltersSubset.ParseResult parsedArrayFilters =
-                    UpdateArrayFiltersSubset.parse(updateSpec.get("arrayFilters"));
-            if (parsedArrayFilters.error() != null) {
-                return parsedArrayFilters.error();
+            final UpdateArrayFilters.ParseResult arrayFilters =
+                    UpdateArrayFilters.parse(updateSpec.get("arrayFilters"));
+            if (arrayFilters.error() != null) {
+                return arrayFilters.error();
             }
-            if (updatePipeline != null && !parsedArrayFilters.parsed().isEmpty()) {
+            if (updatePipeline != null && !arrayFilters.filters().isEmpty()) {
                 statements.add(Statement.invalid(
                         CommandErrors.failedToParse("arrayFilters may not be specified for pipeline-style updates")));
                 continue;
             }
 
             if (updateDocument != null) {
-                final BsonDocument updateValidationError =
-                        validateUpdateDocument(updateDocument, multi, parsedArrayFilters.parsed());
+                final BsonDocument updateValidationError = validateUpdateDocument(updateDocument, multi);
                 if (updateValidationError != null) {
                     statements.add(Statement.invalid(updateValidationError));
                     continue;
                 }
             }
 
-            statements.add(Statement.valid(updatePipeline == null
-                    ? new CommandStore.UpdateRequest(
-                            query, updateDocument, multi, upsert, parsedArrayFilters.parsed().filters())
-                    : new CommandStore.UpdateRequest(query, updatePipeline, multi, upsert)));
+            statements.add(Statement.valid(
+                    updateSpec,
+                    new CommandStore.UpdateRequest(
+                            query,
+                            updateDocument,
+                            updatePipeline,
+                            multi,
+                            upsert,
+                            arrayFilters.filters(),
+                            CrudCommandOptionValidator.collationOrSimple(updateSpec, "collation"))));
         }
 
         for (final Statement statement : statements) {
@@ -161,6 +160,7 @@ public final class UpdateCommandHandler implements CommandHandler {
             BsonDocument error = statements.get(index).error();
             if (error == null) {
                 try {
+                    IndexHint.resolve(store, database, collection, statements.get(index).spec());
                     final CommandStore.UpdateResult result =
                             target.update(database, collection, List.of(statements.get(index).request()));
                     matchedCount += result.matchedCount();
@@ -196,84 +196,21 @@ public final class UpdateCommandHandler implements CommandHandler {
     }
 
     /** One entry of {@code updates}: either a request to run or the error its own content causes. */
-    private record Statement(CommandStore.UpdateRequest request, BsonDocument error) {
-        static Statement valid(final CommandStore.UpdateRequest request) {
-            return new Statement(request, null);
+    private record Statement(BsonDocument spec, CommandStore.UpdateRequest request, BsonDocument error) {
+        static Statement valid(final BsonDocument spec, final CommandStore.UpdateRequest request) {
+            return new Statement(spec, request, null);
         }
 
         static Statement invalid(final BsonDocument error) {
-            return new Statement(null, error);
+            return new Statement(null, null, error);
         }
     }
 
-    private static BsonDocument validateUpdateDocument(
-            final BsonDocument updateDocument,
-            final boolean multi,
-            final UpdateArrayFiltersSubset.ParsedArrayFilters parsedArrayFilters) {
-        if (updateDocument.isEmpty()) {
-            return CommandErrors.badValue("u must not be empty");
-        }
-
-        final boolean operatorStyle = updateDocument.getFirstKey().startsWith("$");
-        for (final String key : updateDocument.keySet()) {
-            final boolean currentOperatorStyle = key.startsWith("$");
-            if (currentOperatorStyle != operatorStyle) {
-                return CommandErrors.badValue("u must either be an operator document or a replacement document");
-            }
-        }
-
-        if (!operatorStyle) {
-            if (!parsedArrayFilters.isEmpty()) {
-                return CommandErrors.badValue("arrayFilters is only supported for operator updates");
-            }
-            if (multi) {
-                return CommandErrors.failedToParse("multi update is not supported for replacement-style update");
-            }
-            return null;
-        }
-
-        for (final String key : updateDocument.keySet()) {
-            if (!SUPPORTED_OPERATORS.contains(key)) {
-                return CommandErrors.badValue("unsupported update operator: " + key);
-            }
-        }
-
-        final BsonValue setValue = updateDocument.get("$set");
-        if (setValue != null && !setValue.isDocument()) {
-            return CommandErrors.typeMismatch("$set must be a document");
-        }
-
-        final BsonValue setOnInsertValue = updateDocument.get("$setOnInsert");
-        if (setOnInsertValue != null && !setOnInsertValue.isDocument()) {
-            return CommandErrors.typeMismatch("$setOnInsert must be a document");
-        }
-
-        final BsonValue incValue = updateDocument.get("$inc");
-        if (incValue != null && !incValue.isDocument()) {
-            return CommandErrors.typeMismatch("$inc must be a document");
-        }
-
-        final BsonValue minValue = updateDocument.get("$min");
-        if (minValue != null && !minValue.isDocument()) {
-            return CommandErrors.typeMismatch("$min must be a document");
-        }
-
-        final BsonValue maxValue = updateDocument.get("$max");
-        if (maxValue != null && !maxValue.isDocument()) {
-            return CommandErrors.typeMismatch("$max must be a document");
-        }
-
-        final BsonValue unsetValue = updateDocument.get("$unset");
-        if (unsetValue != null && !unsetValue.isDocument()) {
-            return CommandErrors.typeMismatch("$unset must be a document");
-        }
-
-        final BsonValue addToSetValue = updateDocument.get("$addToSet");
-        if (addToSetValue != null && !addToSetValue.isDocument()) {
-            return CommandErrors.typeMismatch("$addToSet must be a document");
-        }
-
-        return UpdateArrayFiltersSubset.validateUpdatePaths(updateDocument, parsedArrayFilters);
+    private static BsonDocument validateUpdateDocument(final BsonDocument updateDocument, final boolean multi) {
+        final boolean replacement = updateDocument.isEmpty() || !updateDocument.getFirstKey().startsWith("$");
+        return multi && replacement
+                ? CommandErrors.failedToParse("multi update is not supported for replacement-style update")
+                : null;
     }
 
     private static String readDatabase(final BsonDocument command) {

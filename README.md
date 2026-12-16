@@ -286,7 +286,7 @@ This project targets integration-test compatibility for common Spring data paths
 | Command surface | 45 command names | Mix of `Supported` and `Partial`; per-command status in `docs/COMPATIBILITY.md` |
 | Query language | Core comparison/logical/array/regex + partial `$expr` (including `$add` subset) | Advanced parity incomplete |
 | Aggregation | Core stages, analytics accumulators, UTC `$dateTrunc`, `$setWindowFields` sequence subset, and minimal `$graphLookup` | Full operator coverage not implemented |
-| Update operators | `$set`, `$setOnInsert`, `$inc`, `$mul`, `$min`, `$max`, `$unset`, `$rename`, `$currentDate`, `$addToSet`, `$push`, `$pull`, `$pullAll`, `$pop` | Plus an aggregation-pipeline update subset and an `arrayFilters` subset |
+| Update operators | `$set`, `$setOnInsert`, `$inc`, `$mul`, `$min`, `$max`, `$unset`, `$rename`, `$currentDate`, `$addToSet`, `$push`, `$pull`, `$pullAll`, `$pop`, `$bit` | Every operator except `$rename` takes `$`, `$[]`, and `$[identifier]` (`arrayFilters`) paths; plus an aggregation-pipeline update subset |
 | Change streams | `$changeStream` on a collection, a database, or the cluster | Resume tokens, `fullDocument: updateLookup`, bounded in-memory journal |
 | Transactions | Single-process session/transaction flow | Namespace-aware commit merge + snapshot reads (`find`/`aggregate`/`countDocuments`) + deterministic retry labels/contracts |
 | Deployment profile | Standalone + single-node replica-set semantic profile | Replica-set profile exposes primary-only handshake/URI semantics for driver compatibility |

@@ -95,6 +95,86 @@ class FindAndModifyCommandE2ETest {
         assertCommandError(projectionTypeMismatch, "TypeMismatch");
     }
 
+    @Test
+    void fieldsProjectTheReturnedDocumentInEveryMode() {
+        final String[][] removals = {
+            {"{a: 1}", "{_id: 1, a: [1, 2, 3]}"},
+            {"{a: 0}", "{_id: 1, d: [{x: 1}, {x: 2, y: 3}], o: {k: 1, z: 2}}"},
+            {"{_id: 1}", "{_id: 1}"},
+            {"{_id: 0, 'o.k': 1}", "{o: {k: 1}}"},
+            {"{'d.x': 1}", "{_id: 1, d: [{x: 1}, {x: 2}]}"},
+            {"{d: {$elemMatch: {x: 2}}}", "{_id: 1, d: [{x: 2, y: 3}]}"},
+            {"{'a.$': 1}", "{_id: 1, a: [2]}"},
+            {"{a: {$slice: -1}, d: 0, o: 0}", "{_id: 1, a: [3]}"},
+        };
+        for (final String[] removal : removals) {
+            final CommandDispatcher dispatcher = dispatcherWithDocument();
+            final BsonDocument response = dispatcher.dispatch(BsonDocument.parse(
+                    "{findAndModify: 'c', $db: 'app', query: {a: 2}, remove: true, fields: " + removal[0] + "}"));
+            assertEquals(BsonDocument.parse(removal[1]), response.getDocument("value"), removal[0]);
+        }
+
+        final BsonDocument updated = dispatcherWithDocument().dispatch(BsonDocument.parse(
+                "{findAndModify: 'c', $db: 'app', query: {a: 2}, update: {$set: {'a.$': 9}}, new: true, fields: {'d.x': 1, a: 1}}"));
+        assertEquals(
+                BsonDocument.parse("{_id: 1, a: [1, 9, 3], d: [{x: 1}, {x: 2}]}"), updated.getDocument("value"));
+    }
+
+    @Test
+    void updatePathsUseTheQueryAndArrayFilters() {
+        assertUpdated(
+                "query: {'d.x': 2}, update: {$inc: {'d.$.y': 1}}",
+                "{_id: 1, a: [1, 2, 3], d: [{x: 1}, {x: 2, y: 4}], o: {k: 1, z: 2}}");
+        assertUpdated(
+                "query: {_id: 1}, update: {$set: {'a.$[i]': 0}}, arrayFilters: [{i: {$gte: 2}}]",
+                "{_id: 1, a: [1, 0, 0], d: [{x: 1}, {x: 2, y: 3}], o: {k: 1, z: 2}}");
+        assertUpdated(
+                "query: {_id: 1}, update: {$bit: {'o.k': {or: 6}}, $unset: {'a.0': 1}}",
+                "{_id: 1, a: [null, 2, 3], d: [{x: 1}, {x: 2, y: 3}], o: {k: 7, z: 2}}");
+    }
+
+    @Test
+    void invalidUpdateFailsEvenWhenNothingMatches() {
+        for (final String update : new String[] {
+            "{$set: {a: 1, 'a.b': 2}}", "{$set: {'a.$[i]': 1}}", "{$bit: {a: {foo: 1}}}", "{$foo: {a: 1}}"
+        }) {
+            final BsonDocument response = dispatcherWithDocument().dispatch(BsonDocument.parse(
+                    "{findAndModify: 'c', $db: 'app', query: {_id: 9}, update: " + update + "}"));
+            assertEquals(0.0, response.get("ok").asNumber().doubleValue(), update);
+        }
+    }
+
+    @Test
+    void positionalProjectionOfTheNewDocumentIsRejectedBeforeWriting() {
+        final CommandDispatcher dispatcher = dispatcherWithDocument();
+        assertCommandError(
+                dispatcher.dispatch(BsonDocument.parse(
+                        "{findAndModify: 'c', $db: 'app', query: {a: 2}, update: {$set: {'a.$': 9}}, new: true, fields: {'a.$': 1}}")),
+                "BadValue");
+        assertEquals(BsonDocument.parse(DOCUMENT), stored(dispatcher));
+    }
+
+    private static final String DOCUMENT = "{_id: 1, a: [1, 2, 3], d: [{x: 1}, {x: 2, y: 3}], o: {k: 1, z: 2}}";
+
+    private static CommandDispatcher dispatcherWithDocument() {
+        final CommandDispatcher dispatcher = new CommandDispatcher(new EngineBackedCommandStore(new InMemoryEngineStore()));
+        dispatcher.dispatch(BsonDocument.parse("{insert: 'c', $db: 'app', documents: [" + DOCUMENT + "]}"));
+        return dispatcher;
+    }
+
+    private static BsonDocument stored(final CommandDispatcher dispatcher) {
+        return dispatcher.dispatch(BsonDocument.parse("{find: 'c', $db: 'app', filter: {}}"))
+                .getDocument("cursor").getArray("firstBatch").get(0).asDocument();
+    }
+
+    private static void assertUpdated(final String arguments, final String expected) {
+        final CommandDispatcher dispatcher = dispatcherWithDocument();
+        final BsonDocument response = dispatcher.dispatch(
+                BsonDocument.parse("{findAndModify: 'c', $db: 'app', new: true, " + arguments + "}"));
+        assertEquals(BsonDocument.parse(expected), response.getDocument("value"), arguments);
+        assertEquals(BsonDocument.parse(expected), stored(dispatcher), arguments);
+    }
+
     private static void assertCommandError(final BsonDocument response, final String codeName) {
         assertEquals(0.0, response.get("ok").asNumber().doubleValue());
         assertEquals(codeName, response.getString("codeName").getValue());

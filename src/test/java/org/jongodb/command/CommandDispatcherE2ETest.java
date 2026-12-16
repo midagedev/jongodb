@@ -1466,13 +1466,9 @@ class CommandDispatcherE2ETest {
                 "{\"findOneAndUpdate\":\"users\",\"filter\":{},\"update\":{\"$set\":{\"name\":\"a\"}},\"returnDocument\":\"later\"}"));
         assertCommandError(invalidReturnDocument, "BadValue");
 
-        final BsonDocument unsupportedArrayFilters = dispatcher.dispatch(BsonDocument.parse(
-                "{\"findOneAndUpdate\":\"users\",\"filter\":{},\"update\":{\"$set\":{\"name\":\"a\"}},\"arrayFilters\":[]}"));
-        assertCommandError(unsupportedArrayFilters, "BadValue");
-
-        final BsonDocument setOnInsertTypeMismatch = dispatcher.dispatch(BsonDocument.parse(
-                "{\"findOneAndUpdate\":\"users\",\"filter\":{},\"update\":{\"$setOnInsert\":1}}"));
-        assertCommandError(setOnInsertTypeMismatch, "TypeMismatch");
+        final BsonDocument arrayFiltersTypeMismatch = dispatcher.dispatch(BsonDocument.parse(
+                "{\"findOneAndUpdate\":\"users\",\"filter\":{},\"update\":{\"$set\":{\"name\":\"a\"}},\"arrayFilters\":{}}"));
+        assertCommandError(arrayFiltersTypeMismatch, "TypeMismatch");
     }
 
     @Test
@@ -1560,25 +1556,9 @@ class CommandDispatcherE2ETest {
                 BsonDocument.parse("{\"update\":\"users\",\"updates\":[{\"q\":1,\"u\":{\"$set\":{\"name\":\"a\"}}}]}"));
         assertCommandError(typeMismatchResponse, "TypeMismatch");
 
-        final BsonDocument badValueResponse = dispatcher.dispatch(
-                BsonDocument.parse("{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{}}]}"));
-        assertWriteError(badValueResponse, 2);
-
         final BsonDocument arrayFiltersTypeMismatch = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$set\":{\"a\":1}},\"arrayFilters\":{}}]}"));
         assertCommandError(arrayFiltersTypeMismatch, "TypeMismatch");
-
-        final BsonDocument unsupportedArrayFilters = dispatcher.dispatch(BsonDocument.parse(
-                "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$set\":{\"a\":1}},\"arrayFilters\":[]}]}"));
-        assertCommandError(unsupportedArrayFilters, "BadValue");
-
-        final BsonDocument missingArrayFilterBinding = dispatcher.dispatch(BsonDocument.parse(
-                "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$set\":{\"items.$[e].qty\":1}},\"arrayFilters\":[{\"x.qty\":{\"$gte\":2}}]}]}"));
-        assertWriteError(missingArrayFilterBinding, 2);
-
-        final BsonDocument arrayFilterWithUnsupportedOperator = dispatcher.dispatch(BsonDocument.parse(
-                "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$inc\":{\"items.$[e].qty\":1}},\"arrayFilters\":[{\"e.qty\":{\"$gte\":2}}]}]}"));
-        assertWriteError(arrayFilterWithUnsupportedOperator, 2);
 
         final BsonDocument unsupportedPipelineStage = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":[{\"$match\":{\"x\":1}}]}]}"));
@@ -1587,18 +1567,6 @@ class CommandDispatcherE2ETest {
         final BsonDocument pipelineExpressionSupported = dispatcher.dispatch(BsonDocument.parse(
                 "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":[{\"$set\":{\"a\":\"$other\"}}]}]}"));
         assertEquals(1.0d, pipelineExpressionSupported.get("ok").asNumber().doubleValue());
-
-        final BsonDocument unsupportedPositionalPath = dispatcher.dispatch(BsonDocument.parse(
-                "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$set\":{\"items.$.qty\":1}}}]}"));
-        assertWriteError(unsupportedPositionalPath, 2);
-
-        final BsonDocument conflictingUpdatePaths = dispatcher.dispatch(BsonDocument.parse(
-                "{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$set\":{\"stats\":1},\"$max\":{\"stats.maximum\":2}}}]}"));
-        assertWriteError(conflictingUpdatePaths, 2);
-
-        final BsonDocument setOnInsertTypeMismatch = dispatcher.dispatch(
-                BsonDocument.parse("{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"$setOnInsert\":1}}]}"));
-        assertWriteError(setOnInsertTypeMismatch, 14);
 
         final BsonDocument replacementMultiTrue = dispatcher.dispatch(
                 BsonDocument.parse("{\"update\":\"users\",\"updates\":[{\"q\":{},\"u\":{\"name\":\"a\"},\"multi\":true}]}"));

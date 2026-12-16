@@ -15,6 +15,8 @@ All notable changes to this project are documented in this file.
 - `hint`, `min`, and `max` on `find`: results come back in the order of the hinted index and within its bounds, and `$natural: -1` reverses the scan.
 - Collection validators: `create` and `collMod` store `validator`, `validationLevel`, and `validationAction`, and every write path enforces them, including `$out`/`$merge` and transactions. A rejected document fails with `Document failed validation` (121) and `errInfo`; `bypassDocumentValidation` skips the check, `listCollections` reports the options, and state export/import keeps them. A validator the query matcher cannot evaluate is rejected instead of ignored.
 - `$jsonSchema` keywords `type`, `exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `minLength`/`maxLength`, `pattern`, `items`, `additionalItems`, `minItems`/`maxItems`, `uniqueItems`, `minProperties`/`maxProperties`, `patternProperties`, `dependencies`, `allOf`/`anyOf`/`oneOf`/`not`, `title`, and `description`.
+- Positional update paths: `$` (the array element the query matched), `$[]`, and `$[identifier]` work with every update operator the server allows them for, nested and with several identifiers. `arrayFilters` accept conditions on the element itself (`{x: {$gte: 2}}`) and `$and`/`$or`; they were limited to `$set`/`$unset` on one field path.
+- `$bit` update operator.
 
 ### Changed
 - `$add`, `$subtract`, and `$multiply` over ints return an int and widen to long only when the result needs it; they always returned a long before. Doubles use binary arithmetic (`0.1 + 0.2` is `0.30000000000000004`), and any decimal operand gives a decimal result.
@@ -28,9 +30,19 @@ All notable changes to this project are documented in this file.
 - `create` and `collMod` no longer ignore `validator`, so fixtures that violate their own validator now fail.
 - `$expr` in queries evaluates with the aggregation expression evaluator, so every supported aggregation expression works in `find`, `$match`, and `$lookup` pipelines. Comparisons now follow BSON type order (`{$gt: ["$name", 100]}` is true for a string) and an empty string is truthy, as on the server; unsupported operators report `aggregation.expression.<op>` instead of `query.expr_operator.<op>`.
 - Aggregation field paths traverse arrays: `$items.price` over an array of documents yields the array of each element's `price` instead of nothing.
+- Updates add new fields in the server's order (by name, array indexes by value) instead of the order in the command, and upserts put `_id` first.
+- Upserts also take field values from single-element `$in`, `$all`, and `$or` conditions, and fail when the query gives a field two values. `{_id: {$type: "null"}}` upserts a generated `_id`, as on the server.
+- `findAndModify` applies `fields` with the same projection code as `find`, so `$slice`, `$elemMatch`, positional `$`, and paths through arrays work and mixed projections fail with 31254/31253.
 - Default local project version moved to `0.1.13-SNAPSHOT`.
 
 ### Fixed
+- `collation` applies to `update` and `delete` (filter, `$` position, `$pull`, `$addToSet`, `arrayFilters`); it was checked and then ignored, so those commands could miss documents. A `hint` naming a missing index fails on `update`, `delete`, and `findAndModify`.
+- `update` without `upsert` and `delete` no longer create a missing collection.
+- Rejected updates carry the server's error code: 9 for an unknown operator, 14 for `$inc` on text, 28 for a path through a scalar, 40 for conflicting paths, 66 for a change of `_id`.
+- `$unset` of an array element leaves `null` in its place, and a numeric path segment past the end of an array pads it with `null`.
+- Update operators that would change `_id` are rejected, and one that sets the same value is accepted. Conflicting paths are detected across operators, `$[]`, and `$`.
+- `$push` with `$sort` by field accepts arrays that mix documents and other values, and appends a document such as `{$slice: 1}` as a value when there is no `$each`. `$set` to an equal number of another type or to a document with another field order is a change.
+- `findAndModify` with `{_id: 1}` as `fields` returned the whole document.
 - `$inc` and `$mul` on `Decimal128` fields computed a double or an int (`1.25` multiplied by 2 became `2`); they keep exact decimals. An integer result outside the long range is an error instead of wrapping around or becoming a double.
 - Queries compare documents and arrays as whole values: `{item: {sku: "a", qty: 1}}` matches an equal array element, field order matters (also in unique indexes, so `_id: {a: 1, b: 2}` and `_id: {b: 2, a: 1}` are two documents), and `$gt`/`$lt` work on documents, arrays, `null`, `MinKey`/`MaxKey`, timestamps, and binary data.
 - `{"items.sku": null}` no longer matches `items: []` or an array of scalars, and does match when one element of an array lacks the field. `$all` works on scalar fields and on paths through documents. `$mod` truncates its operands. A filter on a DBRef value works.
