@@ -1,18 +1,16 @@
 package org.jongodb.command;
 
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import org.bson.BsonArray;
 import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
 import org.bson.BsonInt32;
 import org.bson.BsonNull;
-import org.bson.BsonString;
 import org.bson.BsonValue;
 import org.jongodb.engine.CollationSupport;
 import org.jongodb.engine.DuplicateKeyException;
+import org.jongodb.engine.Projection;
 
 public final class FindAndModifyCommandHandler implements CommandHandler {
     private final CommandStore store;
@@ -75,16 +73,16 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
         final BsonValue fieldsValue = command.containsKey("projection")
                 ? command.get("projection")
                 : command.get("fields");
-        final ProjectionSpec projectionSpec;
+        final Projection.Parsed projection;
         if (fieldsValue == null) {
-            projectionSpec = ProjectionSpec.none();
+            projection = null;
         } else if (!fieldsValue.isDocument()) {
             return CommandErrors.typeMismatch("projection must be a document");
         } else {
             try {
-                projectionSpec = parseProjectionSpec(fieldsValue.asDocument());
-            } catch (final IllegalArgumentException exception) {
-                return CommandErrors.badValue(exception.getMessage());
+                projection = Projection.parse(fieldsValue.asDocument());
+            } catch (final Projection.Failure failure) {
+                return FindCommandHandler.projectionError(failure);
             }
         }
 
@@ -141,7 +139,7 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
                             parsedArrayFilters.parsed().filters()));
             if (remove) {
                 final BsonDocument value =
-                        outcome.before() == null ? null : applyProjection(outcome.before(), projectionSpec);
+                        outcome.before() == null ? null : Projection.apply(outcome.before(), projection, query);
                 return removeSuccessResponse(outcome.matched(), value);
             }
             final BsonDocument raw = returnNew ? outcome.after() : outcome.before();
@@ -149,9 +147,11 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
                     outcome.matched(),
                     outcome.updatedExisting(),
                     outcome.upsertedId(),
-                    applyProjection(raw, projectionSpec));
+                    Projection.apply(raw, projection, query));
         } catch (final DuplicateKeyException exception) {
             return CommandErrors.duplicateKey(exception.getMessage());
+        } catch (final Projection.Failure failure) {
+            return FindCommandHandler.projectionError(failure);
         } catch (final IllegalArgumentException exception) {
             return CommandExceptionMapper.fromIllegalArgument(exception);
         }
@@ -166,7 +166,7 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
             return matches.get(0);
         }
 
-        return FindCommandHandler.sorted(matches, sort, collation).get(0);
+        return DocumentOrder.ofSort(sort, collation).sort(matches).get(0);
     }
 
     private static BsonDocument successResponse(
@@ -224,181 +224,4 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
         }
         return null;
     }
-
-    private static Long readIntegralLong(final BsonValue value) {
-        if (value == null) {
-            return null;
-        }
-        if (value.isInt32()) {
-            return (long) value.asInt32().getValue();
-        }
-        if (value.isInt64()) {
-            return value.asInt64().getValue();
-        }
-        if (value.isDouble()) {
-            final double doubleValue = value.asDouble().getValue();
-            if (!Double.isFinite(doubleValue) || Math.rint(doubleValue) != doubleValue) {
-                return null;
-            }
-            if (doubleValue < Long.MIN_VALUE || doubleValue > Long.MAX_VALUE) {
-                return null;
-            }
-            return (long) doubleValue;
-        }
-        return null;
-    }
-
-    private static ProjectionSpec parseProjectionSpec(final BsonDocument projectionDocument) {
-        if (projectionDocument.isEmpty()) {
-            return ProjectionSpec.none();
-        }
-
-        final Set<String> includePaths = new LinkedHashSet<>();
-        final Set<String> excludePaths = new LinkedHashSet<>();
-        boolean includeId = true;
-
-        for (final String field : projectionDocument.keySet()) {
-            final ProjectionFlag flag = normalizeProjectionFlag(projectionDocument.get(field));
-            if ("_id".equals(field)) {
-                includeId = flag.include();
-                continue;
-            }
-            if (flag.include()) {
-                includePaths.add(field);
-            } else {
-                excludePaths.add(field);
-            }
-        }
-
-        if (!includePaths.isEmpty() && !excludePaths.isEmpty()) {
-            throw new IllegalArgumentException("projection cannot mix inclusion and exclusion except for _id");
-        }
-        if (!includePaths.isEmpty()) {
-            return ProjectionSpec.include(includePaths, includeId);
-        }
-        if (!excludePaths.isEmpty()) {
-            return ProjectionSpec.exclude(excludePaths, includeId);
-        }
-        return ProjectionSpec.none(includeId);
-    }
-
-    private static ProjectionFlag normalizeProjectionFlag(final BsonValue value) {
-        if (value == null) {
-            throw new IllegalArgumentException("projection values must be 0 or 1");
-        }
-        if (value.isBoolean()) {
-            return new ProjectionFlag(value.asBoolean().getValue());
-        }
-        final Long parsed = readIntegralLong(value);
-        if (parsed == null || (parsed != 0L && parsed != 1L)) {
-            throw new IllegalArgumentException("projection values must be 0 or 1");
-        }
-        return new ProjectionFlag(parsed == 1L);
-    }
-
-    private static BsonDocument applyProjection(final BsonDocument value, final ProjectionSpec projectionSpec) {
-        if (value == null) {
-            return null;
-        }
-        if (projectionSpec.noProjection()) {
-            return value;
-        }
-
-        if (projectionSpec.includeMode()) {
-            final BsonDocument projected = new BsonDocument();
-            if (projectionSpec.includeId()) {
-                final BsonValue id = value.get("_id");
-                if (id != null) {
-                    projected.put("_id", id);
-                }
-            }
-            for (final String includePath : projectionSpec.paths()) {
-                final BsonValue projectedValue = resolveProjectionPath(value, includePath);
-                if (projectedValue != null) {
-                    setProjectionPath(projected, includePath, projectedValue);
-                }
-            }
-            if (!projectionSpec.includeId()) {
-                projected.remove("_id");
-            }
-            return projected;
-        }
-
-        final BsonDocument projected = value.clone();
-        for (final String excludedPath : projectionSpec.paths()) {
-            removeProjectionPath(projected, excludedPath);
-        }
-        if (!projectionSpec.includeId()) {
-            projected.remove("_id");
-        }
-        return projected;
-    }
-
-    private static BsonValue resolveProjectionPath(final BsonDocument source, final String path) {
-        if (path == null || path.isEmpty()) {
-            return null;
-        }
-        final String[] segments = path.split("\\.");
-        BsonValue current = source;
-        for (final String segment : segments) {
-            if (current == null || !current.isDocument()) {
-                return null;
-            }
-            current = current.asDocument().get(segment);
-        }
-        return current;
-    }
-
-    private static void setProjectionPath(final BsonDocument target, final String path, final BsonValue value) {
-        final String[] segments = path.split("\\.");
-        BsonDocument current = target;
-        for (int index = 0; index < segments.length - 1; index++) {
-            final String segment = segments[index];
-            final BsonValue existing = current.get(segment);
-            if (existing != null && !existing.isDocument()) {
-                return;
-            }
-            if (existing == null) {
-                final BsonDocument child = new BsonDocument();
-                current.put(segment, child);
-                current = child;
-            } else {
-                current = existing.asDocument();
-            }
-        }
-        current.put(segments[segments.length - 1], value);
-    }
-
-    private static void removeProjectionPath(final BsonDocument target, final String path) {
-        final String[] segments = path.split("\\.");
-        BsonDocument current = target;
-        for (int index = 0; index < segments.length - 1; index++) {
-            final BsonValue next = current.get(segments[index]);
-            if (next == null || !next.isDocument()) {
-                return;
-            }
-            current = next.asDocument();
-        }
-        current.remove(segments[segments.length - 1]);
-    }
-
-    private record ProjectionFlag(boolean include) {}
-    private record ProjectionSpec(Set<String> paths, boolean includeMode, boolean includeId, boolean noProjection) {
-        private static ProjectionSpec include(final Set<String> paths, final boolean includeId) {
-            return new ProjectionSpec(Set.copyOf(paths), true, includeId, false);
-        }
-
-        private static ProjectionSpec exclude(final Set<String> paths, final boolean includeId) {
-            return new ProjectionSpec(Set.copyOf(paths), false, includeId, false);
-        }
-
-        private static ProjectionSpec none() {
-            return none(true);
-        }
-
-        private static ProjectionSpec none(final boolean includeId) {
-            return new ProjectionSpec(Set.of(), false, includeId, true);
-        }
-    }
-
 }

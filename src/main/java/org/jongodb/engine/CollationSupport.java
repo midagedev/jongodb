@@ -1,11 +1,7 @@
 package org.jongodb.engine;
 
-import java.lang.reflect.Array;
 import java.text.Collator;
-import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import org.bson.BsonDocument;
 import org.bson.BsonValue;
@@ -97,58 +93,6 @@ public final class CollationSupport {
         /** Hash consistent with {@link #compareStrings}: strings that compare equal hash equally. */
         public int equalityHash(final String value) {
             return simpleBinary ? value.hashCode() : collator.getCollationKey(value).hashCode();
-        }
-
-        public boolean valuesEqual(final Object left, final Object right) {
-            if (left == right) {
-                return true;
-            }
-            if (left == null || right == null) {
-                return false;
-            }
-            if (left instanceof String leftString && right instanceof String rightString) {
-                return compareStrings(leftString, rightString) == 0;
-            }
-            if (left instanceof Map<?, ?> leftMap && right instanceof Map<?, ?> rightMap) {
-                if (leftMap.size() != rightMap.size()) {
-                    return false;
-                }
-                for (final Map.Entry<?, ?> entry : leftMap.entrySet()) {
-                    final Object key = entry.getKey();
-                    if (!rightMap.containsKey(key)) {
-                        return false;
-                    }
-                    if (!valuesEqual(entry.getValue(), rightMap.get(key))) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            if (left instanceof List<?> leftList && right instanceof List<?> rightList) {
-                if (leftList.size() != rightList.size()) {
-                    return false;
-                }
-                for (int i = 0; i < leftList.size(); i++) {
-                    if (!valuesEqual(leftList.get(i), rightList.get(i))) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            if (left.getClass().isArray() && right.getClass().isArray()) {
-                final int leftLength = Array.getLength(left);
-                final int rightLength = Array.getLength(right);
-                if (leftLength != rightLength) {
-                    return false;
-                }
-                for (int i = 0; i < leftLength; i++) {
-                    if (!valuesEqual(Array.get(left, i), Array.get(right, i))) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            return Objects.deepEquals(left, right);
         }
 
         private static Config create(final String locale, final int strength, final boolean caseLevel) {

@@ -239,7 +239,10 @@ class InMemoryCollectionStoreUniqueIndexTest {
         assertThrows(
                 DuplicateKeyException.class,
                 () -> documents.insertMany(List.of(
-                        new Document("_id", 2).append("profile", new Document("b", 2L).append("a", 1.0d)))));
+                        new Document("_id", 2).append("profile", new Document("a", 1.0d).append("b", 2L)))));
+        // Field order is part of the value.
+        assertDoesNotThrow(() -> documents.insertMany(
+                List.of(new Document("_id", 3).append("profile", new Document("b", 2).append("a", 1)))));
 
         final InMemoryCollectionStore nestedArrays = storeWithUniqueIndex("tags", null);
         nestedArrays.insertMany(List.of(new Document("_id", 1).append("tags", List.of(List.of(1, 2)))));

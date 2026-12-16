@@ -145,7 +145,7 @@ final class CrudCommandOptionValidator {
         return CollationSupport.Config.fromBsonDocument(collationValue.asDocument());
     }
 
-    private static Long readIntegralLong(final BsonValue value) {
+    static Long readIntegralLong(final BsonValue value) {
         if (value.isInt32()) {
             return (long) value.asInt32().getValue();
         }

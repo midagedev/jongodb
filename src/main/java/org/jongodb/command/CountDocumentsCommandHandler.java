@@ -78,6 +78,7 @@ public final class CountDocumentsCommandHandler implements CommandHandler {
 
         final List<BsonDocument> matches;
         try {
+            IndexHint.resolve(store, database, collection, command);
             matches = store.find(database, collection, filter, collation);
         } catch (final IllegalArgumentException exception) {
             return CommandExceptionMapper.fromIllegalArgument(exception);

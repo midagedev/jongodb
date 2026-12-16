@@ -302,6 +302,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
     public synchronized List<Document> find(final Document filter, final CollationSupport.Config collation) {
         pruneExpiredDocuments();
         final Document effectiveFilter = filter == null ? new Document() : filter;
+        QueryMatcher.validate(effectiveFilter);
         final CollationSupport.Config effectiveCollation =
                 collation == null ? CollationSupport.Config.simple() : collation;
         return copyMatchingDocuments(effectiveFilter, effectiveCollation);
@@ -342,6 +343,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final List<Document> arrayFilters) {
         pruneExpiredDocuments();
         final Document effectiveFilter = filter == null ? new Document() : DocumentCopies.copy(filter);
+        QueryMatcher.validate(effectiveFilter);
         final Document effectiveUpdate = update == null ? null : DocumentCopies.copy(update);
         final List<Document> effectiveArrayFilters = copyArrayFilters(arrayFilters);
         final UpdateApplier.ParsedUpdate parsedUpdate = UpdateApplier.parse(effectiveUpdate, effectiveArrayFilters);
@@ -417,6 +419,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final boolean upsert) {
         pruneExpiredDocuments();
         final Document effectiveFilter = filter == null ? new Document() : DocumentCopies.copy(filter);
+        QueryMatcher.validate(effectiveFilter);
         final List<Document> effectivePipeline = new ArrayList<>();
         for (final Document stage : Objects.requireNonNull(pipeline, "pipeline")) {
             effectivePipeline.add(DocumentCopies.copy(Objects.requireNonNull(stage, "pipeline stage")));
@@ -514,6 +517,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
     public synchronized DeleteManyResult deleteMany(Document filter) {
         pruneExpiredDocuments();
         Document effectiveFilter = filter == null ? new Document() : DocumentCopies.copy(filter);
+        QueryMatcher.validate(effectiveFilter);
 
         long deletedCount = 0;
         Iterator<Document> iterator = documents.iterator();
@@ -1398,7 +1402,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
     /**
      * Hash consistent with {@link #uniqueValuesEqual}: values it treats as equal hash equally. Numbers hash by value
      * across types (1, 1L, 1.0 and Decimal128 1 collide), every zero — including Decimal128 negative zero, which has
-     * no BigDecimal form — hashes to 0, maps hash independently of entry order, and strings follow the index collation.
+     * no BigDecimal form — hashes to 0, and strings follow the index collation.
      */
     private static int uniqueHash(final Object value, final CollationSupport.Config collation) {
         if (value == null) {
@@ -1437,58 +1441,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
     private static boolean uniqueValuesEqual(
             final Object left, final Object right, final CollationSupport.Config collation) {
-        if (left == right) {
-            return true;
-        }
-        if (left == null || right == null) {
-            return false;
-        }
-        if (left instanceof Number && right instanceof Number) {
-            return MongoValueComparator.equals(left, right);
-        }
-        if (left instanceof String && right instanceof String) {
-            return collation.valuesEqual(left, right);
-        }
-        if (left instanceof Map<?, ?> leftMap && right instanceof Map<?, ?> rightMap) {
-            if (leftMap.size() != rightMap.size()) {
-                return false;
-            }
-            for (final Map.Entry<?, ?> entry : leftMap.entrySet()) {
-                if (!rightMap.containsKey(entry.getKey())
-                        || !uniqueValuesEqual(entry.getValue(), rightMap.get(entry.getKey()), collation)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        if (left instanceof List<?> leftList && right instanceof List<?> rightList) {
-            if (leftList.size() != rightList.size()) {
-                return false;
-            }
-            for (int index = 0; index < leftList.size(); index++) {
-                if (!uniqueValuesEqual(leftList.get(index), rightList.get(index), collation)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        if (left.getClass().isArray() && right.getClass().isArray()) {
-            final int leftLength = java.lang.reflect.Array.getLength(left);
-            final int rightLength = java.lang.reflect.Array.getLength(right);
-            if (leftLength != rightLength) {
-                return false;
-            }
-            for (int index = 0; index < leftLength; index++) {
-                if (!uniqueValuesEqual(
-                        java.lang.reflect.Array.get(left, index),
-                        java.lang.reflect.Array.get(right, index),
-                        collation)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        return collation.valuesEqual(left, right);
+        return MongoValueComparator.sameType(left, right) && MongoValueComparator.compare(left, right, collation) == 0;
     }
 
     public static final class IndexConflictException extends RuntimeException {

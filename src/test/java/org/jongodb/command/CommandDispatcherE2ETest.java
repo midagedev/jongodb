@@ -365,13 +365,12 @@ class CommandDispatcherE2ETest {
         final BsonDocument response = dispatcher.dispatch(BsonDocument.parse(
                 "{\"distinct\":\"users\",\"$db\":\"app\",\"key\":\"v\",\"query\":{}}"));
         assertEquals(1.0, response.get("ok").asNumber().doubleValue());
-        assertEquals(6, response.getArray("values").size());
+        // 1, NumberLong(1) and 1.0 are one value: MongoDB compares numbers across types and returns the first.
+        assertEquals(4, response.getArray("values").size());
         assertEquals(true, response.getArray("values").get(0).isInt32());
-        assertEquals(true, response.getArray("values").get(1).isInt64());
-        assertEquals(true, response.getArray("values").get(2).isDouble());
-        assertEquals(true, response.getArray("values").get(3).isString());
-        assertEquals(true, response.getArray("values").get(4).isDocument());
-        assertEquals(true, response.getArray("values").get(5).isBoolean());
+        assertEquals(true, response.getArray("values").get(1).isString());
+        assertEquals(true, response.getArray("values").get(2).isDocument());
+        assertEquals(true, response.getArray("values").get(3).isBoolean());
     }
 
     @Test
@@ -497,38 +496,38 @@ class CommandDispatcherE2ETest {
         assertEquals(1.0, insertResponse.get("ok").asNumber().doubleValue());
 
         final BsonDocument findResponse = dispatcher.dispatch(BsonDocument.parse(
-                "{\"find\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$foo\":1}}}"));
+                "{\"find\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$geoWithin\":1}}}"));
         assertCommandError(findResponse, 238, "NotImplemented");
         assertEquals(
                 "UnsupportedFeature",
                 findResponse.getArray("errorLabels").get(0).asString().getValue());
 
         final BsonDocument updateResponse = dispatcher.dispatch(BsonDocument.parse(
-                "{\"update\":\"users\",\"$db\":\"app\",\"updates\":[{\"q\":{\"name\":{\"$foo\":1}},\"u\":{\"$set\":{\"active\":true}}}]}"));
+                "{\"update\":\"users\",\"$db\":\"app\",\"updates\":[{\"q\":{\"name\":{\"$geoWithin\":1}},\"u\":{\"$set\":{\"active\":true}}}]}"));
         assertCommandError(updateResponse, 238, "NotImplemented");
 
         final BsonDocument deleteResponse = dispatcher.dispatch(BsonDocument.parse(
-                "{\"delete\":\"users\",\"$db\":\"app\",\"deletes\":[{\"q\":{\"name\":{\"$foo\":1}},\"limit\":0}]}"));
+                "{\"delete\":\"users\",\"$db\":\"app\",\"deletes\":[{\"q\":{\"name\":{\"$geoWithin\":1}},\"limit\":0}]}"));
         assertCommandError(deleteResponse, 238, "NotImplemented");
 
         final BsonDocument countDocumentsResponse = dispatcher.dispatch(BsonDocument.parse(
-                "{\"countDocuments\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$foo\":1}}}"));
+                "{\"countDocuments\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$geoWithin\":1}}}"));
         assertCommandError(countDocumentsResponse, 238, "NotImplemented");
 
         final BsonDocument distinctResponse = dispatcher.dispatch(BsonDocument.parse(
-                "{\"distinct\":\"users\",\"$db\":\"app\",\"key\":\"name\",\"query\":{\"name\":{\"$foo\":1}}}"));
+                "{\"distinct\":\"users\",\"$db\":\"app\",\"key\":\"name\",\"query\":{\"name\":{\"$geoWithin\":1}}}"));
         assertCommandError(distinctResponse, 238, "NotImplemented");
 
         final BsonDocument replaceOneResponse = dispatcher.dispatch(BsonDocument.parse(
-                "{\"replaceOne\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$foo\":1}},\"replacement\":{\"name\":\"neo\"}}"));
+                "{\"replaceOne\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$geoWithin\":1}},\"replacement\":{\"name\":\"neo\"}}"));
         assertCommandError(replaceOneResponse, 238, "NotImplemented");
 
         final BsonDocument findOneAndUpdateResponse = dispatcher.dispatch(BsonDocument.parse(
-                "{\"findOneAndUpdate\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$foo\":1}},\"update\":{\"$set\":{\"active\":true}}}"));
+                "{\"findOneAndUpdate\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$geoWithin\":1}},\"update\":{\"$set\":{\"active\":true}}}"));
         assertCommandError(findOneAndUpdateResponse, 238, "NotImplemented");
 
         final BsonDocument findOneAndReplaceResponse = dispatcher.dispatch(BsonDocument.parse(
-                "{\"findOneAndReplace\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$foo\":1}},\"replacement\":{\"name\":\"neo\"}}"));
+                "{\"findOneAndReplace\":\"users\",\"$db\":\"app\",\"filter\":{\"name\":{\"$geoWithin\":1}},\"replacement\":{\"name\":\"neo\"}}"));
         assertCommandError(findOneAndReplaceResponse, 238, "NotImplemented");
     }
 
@@ -1456,7 +1455,7 @@ class CommandDispatcherE2ETest {
 
         final BsonDocument response = dispatcher.dispatch(BsonDocument.parse(
                 "{\"findOneAndUpdate\":\"users\",\"$db\":\"app\",\"filter\":{\"_id\":1},\"update\":{\"$set\":{\"name\":\"after\"}},\"projection\":{\"name\":1,\"email\":0}}"));
-        assertCommandError(response, "BadValue");
+        assertCommandError(response, 31254, "Location31254");
     }
 
     @Test

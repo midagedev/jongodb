@@ -92,6 +92,7 @@ public final class AggregateCommandHandler implements CommandHandler {
 
         final List<BsonDocument> aggregatedDocuments;
         try {
+            IndexHint.resolve(store, database, collection, command);
             if (!pipeline.isEmpty() && pipeline.get(0).containsKey("$collStats")) {
                 final BsonDocument error = collStatsStage(database, collection, pipeline);
                 if (error != null) {

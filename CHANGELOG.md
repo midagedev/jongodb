@@ -10,9 +10,14 @@ All notable changes to this project are documented in this file.
 - Aggregation arithmetic and conversion expressions: `$abs`, `$ceil`, `$floor`, `$round`, `$trunc`, `$mod`, `$pow`, `$sqrt`, `$exp`, `$ln`, `$log`, `$log10`, array forms of `$sum`/`$avg`/`$stdDevPop`/`$stdDevSamp`, `$toInt`, `$toLong`, `$toDouble`, `$toDecimal`, `$toBool`, `$toObjectId`, `$toDate`, `$convert`, and `$isNumber`.
 - Aggregation string, date, and object expressions: `$regexMatch`, `$regexFind`, `$regexFindAll`, `$replaceOne`, `$replaceAll`, `$ltrim`, `$rtrim`, `$indexOfCP`, `$indexOfBytes`, `$strcasecmp`, `$substr`, `$substrBytes`, `$strLenBytes`, `$dateAdd`, `$dateSubtract`, `$dateDiff`, `$dateFromString`, `$dateFromParts`, `$dateToParts`, `$getField`, `$setField`, and `$unsetField`.
 - `$group` accumulators `$count`, `$stdDevPop`, and `$stdDevSamp`.
+- Query operators `$bitsAnySet`, `$bitsAllClear`, `$bitsAnyClear`, and top-level `$comment`; `$bitsAllSet` accepts binary data and bit positions above 63; `$type` accepts a list of types and every BSON type name and code.
+- `find` projections compute fields with aggregation expressions (`{total: {$multiply: ["$price", "$qty"]}}`, `"$name"`, literals). `findAndModify` uses the same projection, so `$slice`, `$elemMatch`, and positional `$` work there too.
+- `hint`, `min`, and `max` on `find`: results come back in the order of the hinted index and within its bounds, and `$natural: -1` reverses the scan.
 
 ### Changed
 - `$add`, `$subtract`, and `$multiply` over ints return an int and widen to long only when the result needs it; they always returned a long before. Doubles use binary arithmetic (`0.1 + 0.2` is `0.30000000000000004`), and any decimal operand gives a decimal result.
+- A malformed filter fails before any document is read. `{$bad: 1}`, a top-level `$not`, an empty `$or`, and a missing hinted index were accepted and returned nothing or everything; they are `BadValue` errors now, also on an empty collection. `$where` and `$text`, which matched nothing, are rejected as unsupported.
+- `find` rejects unknown fields (40415), a negative `limit` or `skip` (51024), and `returnKey`/`showRecordId`, which it ignored before.
 - An unexpected failure while handling a command now answers with error code 1 (`InternalError`) instead of closing the connection.
 - `$expr` in queries evaluates with the aggregation expression evaluator, so every supported aggregation expression works in `find`, `$match`, and `$lookup` pipelines. Comparisons now follow BSON type order (`{$gt: ["$name", 100]}` is true for a string) and an empty string is truthy, as on the server; unsupported operators report `aggregation.expression.<op>` instead of `query.expr_operator.<op>`.
 - Aggregation field paths traverse arrays: `$items.price` over an array of documents yields the array of each element's `price` instead of nothing.
@@ -20,6 +25,11 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 - `$inc` and `$mul` on `Decimal128` fields computed a double or an int (`1.25` multiplied by 2 became `2`); they keep exact decimals. An integer result outside the long range is an error instead of wrapping around or becoming a double.
+- Queries compare documents and arrays as whole values: `{item: {sku: "a", qty: 1}}` matches an equal array element, field order matters (also in unique indexes, so `_id: {a: 1, b: 2}` and `_id: {b: 2, a: 1}` are two documents), and `$gt`/`$lt` work on documents, arrays, `null`, `MinKey`/`MaxKey`, timestamps, and binary data.
+- `{"items.sku": null}` no longer matches `items: []` or an array of scalars, and does match when one element of an array lacks the field. `$all` works on scalar fields and on paths through documents. `$mod` truncates its operands. A filter on a DBRef value works.
+- Inclusion projections return fields in document order and drop array elements that cannot hold the projected field.
+- Sorting on a path that some array elements lack counts those as `null`; `"items.0"` sorts by position; timestamps, binary data, and documents sort by value instead of by text.
+- `distinct` returns sorted values, treats `1`, `NumberLong(1)`, and `1.0` as one value, and unwinds a single array level.
 - `$add` and `$subtract` accept dates: date plus or minus milliseconds, and the difference of two dates in milliseconds.
 - `$sum` and `$avg` in `$group` and as expressions keep decimals, compensate double rounding, and accept NaN and infinity. `$round` and `$trunc` round the stored binary value, and `$toDecimal` of a double keeps 15 digits.
 - `$dateDiff` in hours, minutes, and seconds no longer counts a daylight-saving change as elapsed time.

@@ -33,6 +33,7 @@ import org.jongodb.engine.EngineStore;
 import org.jongodb.engine.InMemoryCollectionStore;
 import org.jongodb.engine.InMemoryEngineStore;
 import org.jongodb.engine.Namespace;
+import org.jongodb.engine.QueryMatcher;
 import org.jongodb.engine.UnsupportedFeatureException;
 import org.jongodb.engine.UpdateManyResult;
 
@@ -191,10 +192,11 @@ public final class EngineBackedCommandStore implements CommandStore {
             final BsonDocument filter,
             final CollationSupport.Config collation) {
         final CollectionStore collectionStore = engineStore.existingCollection(Namespace.of(database, collection));
+        final Document convertedFilter = toDocumentOrEmpty(filter);
         if (collectionStore == null) {
+            QueryMatcher.validate(convertedFilter);
             return List.of();
         }
-        final Document convertedFilter = toDocumentOrEmpty(filter);
         final List<Document> foundDocuments = collectionStore.find(convertedFilter, collation);
 
         final List<BsonDocument> converted = new ArrayList<>(foundDocuments.size());
