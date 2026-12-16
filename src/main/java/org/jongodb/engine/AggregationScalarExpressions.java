@@ -79,9 +79,9 @@ final class AggregationScalarExpressions {
                 if (number.doubleValue() < 0 || isNegativeDecimal(number)) {
                     throw new IllegalArgumentException("$sqrt's argument must be greater than or equal to 0");
                 }
-                yield isDecimal(number)
+                yield isDecimal(number) && BsonNumbers.isFinite(number)
                         ? new Decimal128(AggregationExpressions.toBigDecimal(number).sqrt(MathContext.DECIMAL128))
-                        : (Object) Math.sqrt(number.doubleValue());
+                        : decimalOrDouble(number, Math.sqrt(number.doubleValue()));
             }
             case "$exp" -> decimalOrDouble(number, Math.exp(number.doubleValue()));
             case "$ln" -> {
@@ -111,7 +111,7 @@ final class AggregationScalarExpressions {
             return Math.abs(longValue);
         }
         if (number instanceof Decimal128 decimal) {
-            return new Decimal128(decimal.bigDecimalValue().abs());
+            return decimal.isNegative() ? BsonNumbers.negate(decimal) : decimal;
         }
         if (number instanceof BigDecimal decimal) {
             return decimal.abs();
@@ -125,6 +125,9 @@ final class AggregationScalarExpressions {
     private static Object roundWhole(final Number number, final RoundingMode mode) {
         if (isWholeType(number)) {
             return number;
+        }
+        if (number instanceof Decimal128 decimal && !decimal.isFinite()) {
+            return Decimal128.NaN;
         }
         if (isDecimal(number)) {
             return rebox(number, AggregationExpressions.toBigDecimal(number).setScale(0, mode));
@@ -155,7 +158,11 @@ final class AggregationScalarExpressions {
             if (!Double.isFinite(raw)) {
                 return raw;
             }
-            return new BigDecimal(Double.toString(raw)).setScale(place, mode).doubleValue();
+            // The stored binary value decides, not its printed form: 2.675 is below the tie and rounds to 2.67.
+            return new BigDecimal(raw).round(MathContext.DECIMAL128).setScale(place, mode).doubleValue();
+        }
+        if (!BsonNumbers.isFinite(number)) {
+            return number;
         }
         final BigDecimal rounded = AggregationExpressions.toBigDecimal(number).setScale(place, mode);
         if (isDecimal(number)) {
@@ -186,11 +193,17 @@ final class AggregationScalarExpressions {
         final Number dividend = requireNumber(left, "$mod");
         final Number divisor = requireNumber(right, "$mod");
         if (isDecimal(dividend) || isDecimal(divisor)) {
+            if (!BsonNumbers.isFinite(dividend) || BsonNumbers.isNaN(divisor)) {
+                return Decimal128.NaN;
+            }
+            if (!BsonNumbers.isFinite(divisor)) {
+                return BsonNumbers.toDecimal128(dividend);
+            }
             final BigDecimal divisorValue = exactDecimal(divisor);
             if (divisorValue.signum() == 0) {
                 throw new IllegalArgumentException("can't $mod by zero");
             }
-            return new Decimal128(exactDecimal(dividend).remainder(divisorValue));
+            return BsonNumbers.decimal(exactDecimal(dividend).remainder(divisorValue));
         }
         if (isFloating(dividend) || isFloating(divisor)) {
             if (divisor.doubleValue() == 0d) {
@@ -223,6 +236,9 @@ final class AggregationScalarExpressions {
         final Number base = requireNumber(left, "$pow");
         final Number exponent = requireNumber(right, "$pow");
         if (isDecimal(base) || isDecimal(exponent)) {
+            if (!BsonNumbers.isFinite(base) || !BsonNumbers.isFinite(exponent)) {
+                return BsonNumbers.toDecimal128(Math.pow(BsonNumbers.toDouble(base), BsonNumbers.toDouble(exponent)));
+            }
             final BigDecimal baseValue = exactDecimal(base);
             final BigDecimal exponentValue = exactDecimal(exponent);
             if (baseValue.signum() == 0 && exponentValue.signum() < 0) {
@@ -459,8 +475,8 @@ final class AggregationScalarExpressions {
             throw unsupportedConversion(value, "double");
         }
         if (isDecimal(number)) {
-            final double converted = AggregationExpressions.toBigDecimal(number).doubleValue();
-            if (Double.isInfinite(converted)) {
+            final double converted = BsonNumbers.toDouble(number);
+            if (Double.isInfinite(converted) && BsonNumbers.isFinite(number)) {
                 throw conversionFailure("Conversion would overflow target type in $convert with no onError value: " + number);
             }
             return converted;
@@ -488,17 +504,7 @@ final class AggregationScalarExpressions {
         if (number instanceof Decimal128) {
             return number;
         }
-        if (number instanceof Double || number instanceof Float) {
-            final double raw = number.doubleValue();
-            if (Double.isNaN(raw)) {
-                return Decimal128.NaN;
-            }
-            if (Double.isInfinite(raw)) {
-                return raw > 0 ? Decimal128.POSITIVE_INFINITY : Decimal128.NEGATIVE_INFINITY;
-            }
-            return new Decimal128(new BigDecimal(Double.toString(raw)));
-        }
-        return new Decimal128(AggregationExpressions.toBigDecimal(number));
+        return BsonNumbers.toDecimal128(number);
     }
 
     private static Object toBool(final Object value) {
@@ -512,7 +518,7 @@ final class AggregationScalarExpressions {
             if (number instanceof Double || number instanceof Float) {
                 return number.doubleValue() != 0d;
             }
-            return AggregationExpressions.toBigDecimal(number).signum() != 0;
+            return !BsonNumbers.isZero(number);
         }
         if (value instanceof String || value instanceof ObjectId || value instanceof Date
                 || value instanceof Instant || value instanceof BsonTimestamp) {
@@ -863,24 +869,28 @@ final class AggregationScalarExpressions {
     }
 
     private static boolean isNegativeDecimal(final Number number) {
-        return isDecimal(number) && AggregationExpressions.toBigDecimal(number).signum() < 0;
+        return isDecimal(number) && BsonNumbers.isFinite(number)
+                && AggregationExpressions.toBigDecimal(number).signum() < 0;
     }
 
     private static BigDecimal exactDecimal(final Number number) {
-        if (isFloating(number)) {
-            return new BigDecimal(Double.toString(number.doubleValue()));
-        }
-        return AggregationExpressions.toBigDecimal(number);
+        return BsonNumbers.toBigDecimal(isFloating(number) ? BsonNumbers.toDecimal128(number) : number);
     }
 
     private static Object rebox(final Number original, final BigDecimal value) {
-        return original instanceof Decimal128 ? new Decimal128(value) : value;
+        if (!(original instanceof Decimal128 decimal)) {
+            return value;
+        }
+        final Decimal128 result = BsonNumbers.decimal(value);
+        return value.signum() == 0 && decimal.isNegative() ? BsonNumbers.negate(result) : result;
     }
 
     private static Object decimalOrDouble(final Number input, final double result) {
-        if (isDecimal(input) && Double.isFinite(result)) {
-            return new Decimal128(new BigDecimal(result, MathContext.DECIMAL64));
+        if (!isDecimal(input)) {
+            return result;
         }
-        return result;
+        return Double.isFinite(result)
+                ? new Decimal128(new BigDecimal(result, MathContext.DECIMAL64))
+                : BsonNumbers.toDecimal128(result);
     }
 }

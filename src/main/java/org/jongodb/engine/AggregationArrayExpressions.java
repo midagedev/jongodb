@@ -1,6 +1,5 @@
 package org.jongodb.engine;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -9,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.bson.Document;
-import org.bson.types.Decimal128;
 
 /**
  * Array, set, object, variable-binding ({@code $let}, {@code $map}, {@code $filter}, {@code $reduce}),
@@ -700,54 +698,17 @@ final class AggregationArrayExpressions {
     }
 
     private static Object sum(final List<Number> numbers) {
-        boolean sawLong = false;
-        boolean sawDouble = false;
-        boolean sawDecimal = false;
-        BigDecimal total = BigDecimal.ZERO;
-        double floating = 0d;
-        for (final Number number : numbers) {
-            if (number instanceof Decimal128 || number instanceof BigDecimal) {
-                sawDecimal = true;
-                total = total.add(AggregationExpressions.toBigDecimal(number));
-            } else if (number instanceof Double || number instanceof Float) {
-                sawDouble = true;
-                floating += number.doubleValue();
-            } else {
-                sawLong |= number instanceof Long;
-                total = total.add(AggregationExpressions.toBigDecimal(number));
-            }
-        }
-        if (sawDecimal) {
-            return new Decimal128(total.add(new BigDecimal(Double.toString(floating))));
-        }
-        if (sawDouble) {
-            return floating + total.doubleValue();
-        }
-        try {
-            final long exact = total.longValueExact();
-            if (!sawLong && exact >= Integer.MIN_VALUE && exact <= Integer.MAX_VALUE) {
-                return (int) exact;
-            }
-            return exact;
-        } catch (final ArithmeticException overflow) {
-            return total.doubleValue();
-        }
+        return total(numbers).value();
     }
 
     private static Object average(final List<Number> numbers) {
-        if (numbers.isEmpty()) {
-            return null;
-        }
-        boolean sawDecimal = false;
-        BigDecimal total = BigDecimal.ZERO;
-        for (final Number number : numbers) {
-            sawDecimal |= number instanceof Decimal128 || number instanceof BigDecimal;
-            total = total.add(number instanceof Double || number instanceof Float
-                    ? new BigDecimal(Double.toString(number.doubleValue()))
-                    : AggregationExpressions.toBigDecimal(number));
-        }
-        final BigDecimal mean = total.divide(BigDecimal.valueOf(numbers.size()), java.math.MathContext.DECIMAL128);
-        return sawDecimal ? new Decimal128(mean) : mean.doubleValue();
+        return total(numbers).mean();
+    }
+
+    private static BsonNumbers.Total total(final List<Number> numbers) {
+        final BsonNumbers.Total total = new BsonNumbers.Total();
+        numbers.forEach(total::add);
+        return total;
     }
 
     static Object standardDeviation(final List<Number> numbers, final boolean sample) {

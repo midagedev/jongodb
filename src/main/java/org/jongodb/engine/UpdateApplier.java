@@ -1,7 +1,5 @@
 package org.jongodb.engine;
 
-import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Collections;
@@ -490,8 +488,9 @@ final class UpdateApplier {
     private static boolean applyMultiply(final Document document, final String path, final Number factor) {
         final Map<String, Object> parent = getOrCreateParent(document, path);
         final String leaf = leaf(path);
-        final Object current = parent.containsKey(leaf) ? parent.get(leaf) : multiply(factor, 0);
-        final Number product = multiply((Number) current, factor);
+        final Object current = parent.containsKey(leaf) ? parent.get(leaf) : (Object) 0;
+        final Number product = BsonNumbers.multiply((Number) current, factor);
+        requireWholeResult("$mul", path, (Number) current, factor, product);
         if (parent.containsKey(leaf) && valueEquals(current, product)) {
             return false;
         }
@@ -506,28 +505,12 @@ final class UpdateApplier {
         return true;
     }
 
-    private static Number multiply(final Number current, final Number factor) {
-        if (current instanceof BigDecimal || factor instanceof BigDecimal) {
-            return toBigDecimal(current).multiply(toBigDecimal(factor));
-        }
-        if (current instanceof BigInteger || factor instanceof BigInteger) {
-            return toBigInteger(current).multiply(toBigInteger(factor));
-        }
-        if (isFloating(current) || isFloating(factor)) {
-            if (current instanceof Float && !(factor instanceof Double)) {
-                return current.floatValue() * factor.floatValue();
-            }
-            return current.doubleValue() * factor.doubleValue();
-        }
-        try {
-            final long product = Math.multiplyExact(current.longValue(), factor.longValue());
-            final boolean narrow = !(current instanceof Long) && !(factor instanceof Long);
-            if (narrow && product >= Integer.MIN_VALUE && product <= Integer.MAX_VALUE) {
-                return (int) product;
-            }
-            return product;
-        } catch (final ArithmeticException overflow) {
-            return current.doubleValue() * factor.doubleValue();
+    // Integer arithmetic that leaves the long range is an error in an update, not a switch to double.
+    private static void requireWholeResult(
+            final String operator, final String path, final Number current, final Number operand, final Number result) {
+        if (result instanceof Double && !isFloating(current) && !isFloating(operand)) {
+            throw new IllegalArgumentException("Failed to apply " + operator + " operations to current value ("
+                    + current + ") for '" + path + "': the result is outside the range of a long");
         }
     }
 
@@ -742,7 +725,8 @@ final class UpdateApplier {
             throw new IllegalArgumentException("$inc target for '" + path + "' must be numeric");
         }
 
-        final Number updatedValue = add((Number) currentValue, delta);
+        final Number updatedValue = BsonNumbers.add((Number) currentValue, delta);
+        requireWholeResult("$inc", path, (Number) currentValue, delta, updatedValue);
         if (valueEquals(currentValue, updatedValue)) {
             return false;
         }
@@ -1125,67 +1109,8 @@ final class UpdateApplier {
         return Objects.deepEquals(left, right);
     }
 
-    private static Number add(final Number current, final Number delta) {
-        if (current instanceof BigDecimal) {
-            return ((BigDecimal) current).add(toBigDecimal(delta));
-        }
-        if (current instanceof BigInteger) {
-            return ((BigInteger) current).add(toBigInteger(delta));
-        }
-
-        if (isFloating(current) || isFloating(delta)) {
-            if (current instanceof Float) {
-                return current.floatValue() + delta.floatValue();
-            }
-            return current.doubleValue() + delta.doubleValue();
-        }
-
-        if (current instanceof Long || delta instanceof Long) {
-            return current.longValue() + delta.longValue();
-        }
-        if (current instanceof Byte) {
-            return (byte) (current.byteValue() + delta.byteValue());
-        }
-        if (current instanceof Short) {
-            return (short) (current.shortValue() + delta.shortValue());
-        }
-        if (current instanceof Integer) {
-            final long sum = (long) current.intValue() + delta.longValue();
-            if (sum >= Integer.MIN_VALUE && sum <= Integer.MAX_VALUE) {
-                return (int) sum;
-            }
-            return sum;
-        }
-
-        return current.doubleValue() + delta.doubleValue();
-    }
-
     private static boolean isFloating(final Number value) {
-        return value instanceof Float || value instanceof Double || value instanceof BigDecimal;
-    }
-
-    private static BigDecimal toBigDecimal(final Number value) {
-        if (value instanceof BigDecimal) {
-            return (BigDecimal) value;
-        }
-        if (value instanceof BigInteger) {
-            return new BigDecimal((BigInteger) value);
-        }
-        return new BigDecimal(value.toString());
-    }
-
-    private static BigInteger toBigInteger(final Number value) {
-        try {
-            if (value instanceof BigInteger) {
-                return (BigInteger) value;
-            }
-            if (value instanceof BigDecimal) {
-                return ((BigDecimal) value).toBigIntegerExact();
-            }
-            return new BigDecimal(value.toString()).toBigIntegerExact();
-        } catch (final ArithmeticException exception) {
-            throw new IllegalArgumentException("$inc value must be integral for BigInteger target", exception);
-        }
+        return BsonNumbers.isFloating(value) || BsonNumbers.isDecimal(value);
     }
 
     static final class ParsedUpdate {

@@ -50,9 +50,9 @@ class AggregationExpressionOperatorsTest {
 
     @Test
     void letBindsVariablesAndEvaluatesThemInTheOuterScope() {
-        assertEquals(15L, eval("{$let: {vars: {a: '$n', b: 10}, in: {$add: ['$$a', '$$b']}}}"));
+        assertEquals(15, eval("{$let: {vars: {a: '$n', b: 10}, in: {$add: ['$$a', '$$b']}}}"));
         assertEquals(1, eval("{$let: {vars: {o: '$obj'}, in: '$$o.a'}}"));
-        assertEquals(6L, eval("{$let: {vars: {x: 1}, in: {$let: {vars: {x: {$add: ['$$x', 5]}}, in: '$$x'}}}}"));
+        assertEquals(6, eval("{$let: {vars: {x: 1}, in: {$let: {vars: {x: {$add: ['$$x', 5]}}, in: '$$x'}}}}"));
         assertNull(eval("{$let: {vars: {v: '$nil'}, in: '$$v'}}"));
         assertTrue(missing("{$let: {vars: {v: '$absent'}, in: '$$v'}}"));
     }
@@ -84,7 +84,7 @@ class AggregationExpressionOperatorsTest {
 
     @Test
     void mapFilterReduce() {
-        assertEquals(List.of(2L, 4L, 6L, 8L), eval("{$map: {input: '$nums', as: 'v', in: {$multiply: ['$$v', 2]}}}"));
+        assertEquals(List.of(2, 4, 6, 8), eval("{$map: {input: '$nums', as: 'v', in: {$multiply: ['$$v', 2]}}}"));
         assertEquals(List.of(1, 2, 3, 4), eval("{$map: {input: '$nums', in: '$$this'}}"));
         assertNull(eval("{$map: {input: '$absent', in: '$$this'}}"));
         assertNull(eval("{$map: {input: null, in: '$$this'}}"));
@@ -94,7 +94,7 @@ class AggregationExpressionOperatorsTest {
         assertNull(eval("{$filter: {input: '$absent', cond: true}}"));
         assertThrows(IllegalArgumentException.class, () -> eval("{$filter: {input: '$n', cond: true}}"));
 
-        assertEquals(10L, eval("{$reduce: {input: '$nums', initialValue: 0, in: {$add: ['$$value', '$$this']}}}"));
+        assertEquals(10, eval("{$reduce: {input: '$nums', initialValue: 0, in: {$add: ['$$value', '$$this']}}}"));
         assertEquals("abc", eval("{$reduce: {input: '$tags', initialValue: '', in: {$concat: ['$$value', '$$this']}}}"));
         assertNull(eval("{$reduce: {input: '$absent', initialValue: 0, in: '$$this'}}"));
     }
@@ -108,7 +108,7 @@ class AggregationExpressionOperatorsTest {
                         + "{$filter: {input: '$nums', cond: {$gt: ['$$this', '$$outer']}}}}}"));
         // $let inside $reduce sees $$value and $$this.
         assertEquals(
-                30L,
+                30,
                 eval("{$reduce: {input: '$nums', initialValue: 0, in: "
                         + "{$let: {vars: {sq: {$multiply: ['$$this', '$$this']}}, in: {$add: ['$$value', '$$sq']}}}}}"));
         // Variables do not leak out of their scope.

@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.bson.BsonBinaryWriter;
 import org.bson.BsonDocument;
+import org.bson.BsonDouble;
+import org.bson.BsonInt32;
 import org.bson.BsonString;
 import org.bson.RawBsonDocument;
 import org.bson.codecs.BsonDocumentCodec;
@@ -356,9 +358,24 @@ public final class TcpMongoServer implements AutoCloseable {
 
     private byte[] handleOpMsg(final byte[] request) {
         final OpMsg opMsg = opMsgCodec.decode(request);
-        final BsonDocument responseBody = dispatcher.dispatch(opMsg.body());
+        final BsonDocument responseBody = dispatchOrInternalError(opMsg.body());
         final OpMsg response = new OpMsg(responseRequestId.getAndIncrement(), opMsg.requestId(), 0, responseBody);
         return opMsgCodec.encode(response);
+    }
+
+    // An unexpected failure answers the command, as on the server; dropping the connection would surface in the driver
+    // as a network error on whichever operation happened to use it.
+    private BsonDocument dispatchOrInternalError(final BsonDocument command) {
+        try {
+            return dispatcher.dispatch(command);
+        } catch (final RuntimeException exception) {
+            System.err.println("jongodb command failed: " + exception);
+            exception.printStackTrace();
+            return new BsonDocument("ok", new BsonDouble(0.0))
+                    .append("errmsg", new BsonString("jongodb internal error: " + exception))
+                    .append("code", new BsonInt32(1))
+                    .append("codeName", new BsonString("InternalError"));
+        }
     }
 
     private byte[] handleOpQuery(final byte[] request) {
@@ -379,7 +396,7 @@ public final class TcpMongoServer implements AutoCloseable {
         final byte[] queryBytes = java.util.Arrays.copyOfRange(request, cursor, cursor + documentLength);
         final BsonDocument queryDocument = new RawBsonDocument(queryBytes);
         final BsonDocument dispatchDocument = withNamespaceDatabase(queryDocument, namespaceDatabase);
-        final BsonDocument responseBody = dispatcher.dispatch(dispatchDocument);
+        final BsonDocument responseBody = dispatchOrInternalError(dispatchDocument);
         return encodeOpReply(requestId, responseBody);
     }
 
