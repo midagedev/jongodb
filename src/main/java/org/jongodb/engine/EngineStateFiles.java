@@ -34,7 +34,8 @@ import org.bson.json.JsonWriterSettings;
 /**
  * Reads and writes an engine's full state in the {@code mongodump} directory layout:
  * {@code <dir>/<db>/<collection>.bson} (concatenated BSON documents) plus
- * {@code <collection>.metadata.json} (indexes). {@code .gz} variants from {@code mongodump --gzip} are read too.
+ * {@code <collection>.metadata.json} (indexes and validation options). {@code .gz} variants from
+ * {@code mongodump --gzip} are read too.
  */
 public final class EngineStateFiles {
     private static final DocumentCodec CODEC = new DocumentCodec();
@@ -63,7 +64,7 @@ public final class EngineStateFiles {
                 }
                 Files.writeString(
                         dbDir.resolve(collection + ".metadata.json"),
-                        metadata(collection, entry.getValue().indexes()).toJson(JSON),
+                        metadata(collection, entry.getValue()).toJson(JSON),
                         StandardCharsets.UTF_8);
             }
             Files.createDirectories(staging);
@@ -107,10 +108,13 @@ public final class EngineStateFiles {
                         if (collection == null || collection.startsWith("system.") || name.startsWith(".")) {
                             continue;
                         }
+                        final Document metadata = readMetadata(dbDir, collection);
                         states.put(
                                 Namespace.of(database, collection),
                                 new InMemoryCollectionStore.CollectionState(
-                                        readDocuments(file), readIndexes(dbDir, collection)));
+                                        readDocuments(file),
+                                        readIndexes(metadata),
+                                        readValidation(database + "." + collection, metadata)));
                     }
                 }
             }
@@ -143,23 +147,41 @@ public final class EngineStateFiles {
         }
     }
 
-    private static List<CollectionStore.IndexDefinition> readIndexes(final Path dbDir, final String collection)
-            throws IOException {
+    /** Returns an empty document when the dump has no metadata file. */
+    private static Document readMetadata(final Path dbDir, final String collection) throws IOException {
         Path metadataFile = dbDir.resolve(collection + ".metadata.json");
         if (!Files.exists(metadataFile)) {
             metadataFile = dbDir.resolve(collection + ".metadata.json.gz");
         }
-        final List<CollectionStore.IndexDefinition> indexes = new ArrayList<>();
-        indexes.add(new CollectionStore.IndexDefinition(ID_INDEX, new Document("_id", 1), true, false, null, null, null));
         if (!Files.exists(metadataFile)) {
-            return indexes;
+            return new Document();
         }
-        final String json;
         try (InputStream in = open(metadataFile); ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
             in.transferTo(buffer);
-            json = buffer.toString(StandardCharsets.UTF_8);
+            return Document.parse(buffer.toString(StandardCharsets.UTF_8));
         }
-        final Object rawIndexes = Document.parse(json).get("indexes");
+    }
+
+    private static CollectionStore.ValidationOptions readValidation(final String namespace, final Document metadata) {
+        if (!(metadata.get("options") instanceof Document options)) {
+            return CollectionStore.ValidationOptions.NONE;
+        }
+        try {
+            return new CollectionStore.ValidationOptions(
+                            options.get("validator", Document.class),
+                            options.getString("validationLevel"),
+                            options.getString("validationAction"))
+                    .normalized();
+        } catch (final IllegalArgumentException exception) {
+            throw new IllegalArgumentException(
+                    "cannot load the validator of " + namespace + ": " + exception.getMessage(), exception);
+        }
+    }
+
+    private static List<CollectionStore.IndexDefinition> readIndexes(final Document metadata) {
+        final List<CollectionStore.IndexDefinition> indexes = new ArrayList<>();
+        indexes.add(new CollectionStore.IndexDefinition(ID_INDEX, new Document("_id", 1), true, false, null, null, null));
+        final Object rawIndexes = metadata.get("indexes");
         if (!(rawIndexes instanceof List<?> list)) {
             return indexes;
         }
@@ -180,9 +202,9 @@ public final class EngineStateFiles {
         return indexes;
     }
 
-    private static Document metadata(final String collection, final List<CollectionStore.IndexDefinition> indexes) {
+    private static Document metadata(final String collection, final InMemoryCollectionStore.CollectionState state) {
         final List<Document> specs = new ArrayList<>();
-        for (final CollectionStore.IndexDefinition index : indexes) {
+        for (final CollectionStore.IndexDefinition index : state.indexes()) {
             final Document spec = new Document("v", 2).append("key", index.key()).append("name", index.name());
             // mongorestore rejects `unique` on the _id index, which is implicitly unique.
             if (index.unique() && !ID_INDEX.equals(index.name())) {
@@ -202,7 +224,18 @@ public final class EngineStateFiles {
             }
             specs.add(spec);
         }
-        return new Document("indexes", specs).append("collectionName", collection);
+        final Document metadata = new Document("indexes", specs).append("collectionName", collection);
+        final Document options = new Document();
+        if (state.validation().validator() != null) {
+            options.append("validator", state.validation().validator());
+        }
+        if (state.validation().validationLevel() != null) {
+            options.append("validationLevel", state.validation().validationLevel());
+        }
+        if (state.validation().validationAction() != null) {
+            options.append("validationAction", state.validation().validationAction());
+        }
+        return options.isEmpty() ? metadata : metadata.append("options", options);
     }
 
     private static byte[] encode(final Document document) {

@@ -77,6 +77,7 @@ public final class ReplaceOneCommandHandler implements CommandHandler {
                 .append("$db", new BsonString(database))
                 .append("updates", new BsonArray(List.of(updateSpec)));
         CommandCanonicalizer.appendIfPresent(command, translatedUpdateCommand, "ordered");
+        CommandCanonicalizer.appendIfPresent(command, translatedUpdateCommand, "bypassDocumentValidation");
         CommandCanonicalizer.appendIfPresent(command, translatedUpdateCommand, "writeConcern");
         CommandCanonicalizer.appendIfPresent(command, translatedUpdateCommand, "readConcern");
 

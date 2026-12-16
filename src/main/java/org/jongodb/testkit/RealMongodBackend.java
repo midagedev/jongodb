@@ -544,7 +544,7 @@ public final class RealMongodBackend implements DifferentialBackend {
     private static BsonDocument badValue(final String message) {
         return new BsonDocument()
             .append("ok", new BsonDouble(0.0))
-            .append("code", new BsonInt32(14))
+            .append("code", new BsonInt32(2))
             .append("codeName", new BsonString("BadValue"))
             .append("errmsg", new BsonString(message));
     }

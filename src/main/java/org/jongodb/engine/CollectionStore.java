@@ -9,6 +9,30 @@ import org.bson.Document;
 public interface CollectionStore {
     void insertMany(List<Document> documents);
 
+    /** Inserts documents; {@code bypassDocumentValidation} skips the collection validator for this write. */
+    default void insertMany(final List<Document> documents, final boolean bypassDocumentValidation) {
+        insertMany(documents);
+    }
+
+    /** Replaces the whole contents, as {@code $out} does; a rejected document leaves the collection untouched. */
+    default void replaceAll(final List<Document> documents, final boolean bypassDocumentValidation) {
+        throw new UnsupportedOperationException("replaceAll is not supported");
+    }
+
+    /** Merges top-level fields into the document with the same {@code _id}, or inserts it, as {@code $merge} does. */
+    default void mergeById(final List<Document> documents, final boolean bypassDocumentValidation) {
+        throw new UnsupportedOperationException("mergeById is not supported");
+    }
+
+    default ValidationOptions validationOptions() {
+        return ValidationOptions.NONE;
+    }
+
+    /** Applies the non-null options on top of the current ones; an empty validator removes the validator. */
+    default void modifyValidation(final ValidationOptions changes) {
+        throw new UnsupportedOperationException("modifyValidation is not supported");
+    }
+
     CreateIndexesResult createIndexes(List<IndexDefinition> indexes);
 
     List<IndexDefinition> listIndexes();
@@ -57,6 +81,16 @@ public interface CollectionStore {
         return update(filter, update, multi, upsert);
     }
 
+    default UpdateManyResult update(
+            final Document filter,
+            final Document update,
+            final boolean multi,
+            final boolean upsert,
+            final List<Document> arrayFilters,
+            final boolean bypassDocumentValidation) {
+        return update(filter, update, multi, upsert, arrayFilters);
+    }
+
     default UpdateManyResult updateMany(final Document filter, final Document update) {
         return update(filter, update, true, false);
     }
@@ -67,6 +101,15 @@ public interface CollectionStore {
             final boolean multi,
             final boolean upsert) {
         throw new IllegalArgumentException("aggregation-pipeline updates are not supported yet");
+    }
+
+    default UpdateManyResult updatePipeline(
+            final Document filter,
+            final List<Document> pipeline,
+            final boolean multi,
+            final boolean upsert,
+            final boolean bypassDocumentValidation) {
+        return updatePipeline(filter, pipeline, multi, upsert);
     }
 
     DeleteManyResult deleteMany(Document filter);
@@ -98,6 +141,51 @@ public interface CollectionStore {
                 final Document partialFilterExpression,
                 final Long expireAfterSeconds) {
             this(name, key, unique, sparse, partialFilterExpression, null, expireAfterSeconds);
+        }
+    }
+
+    /**
+     * Validation settings as the client gave them. A null component was never set, which {@code listCollections}
+     * reports by leaving it out; {@code strict} and {@code error} then apply.
+     */
+    record ValidationOptions(Document validator, String validationLevel, String validationAction) {
+        public static final ValidationOptions NONE = new ValidationOptions(null, null, null);
+
+        public ValidationOptions {
+            validator = validator == null ? null : DocumentCopies.copy(validator);
+        }
+
+        boolean enforced() {
+            return validator != null && !"off".equals(validationLevel) && !"warn".equals(validationAction);
+        }
+
+        boolean moderate() {
+            return "moderate".equals(validationLevel);
+        }
+
+        /** Checks the validator's syntax and drops an empty one, which the server stores as no validator. */
+        ValidationOptions normalized() {
+            if (validator == null) {
+                return this;
+            }
+            FilterSyntax.requireValidValidator(validator);
+            return validator.isEmpty() ? new ValidationOptions(null, validationLevel, validationAction) : this;
+        }
+
+        /** A change to any option makes the defaults explicit, as {@code collMod} does. */
+        ValidationOptions modifiedBy(final ValidationOptions changes) {
+            if (NONE.equals(changes)) {
+                return this;
+            }
+            return new ValidationOptions(
+                            changes.validator == null ? validator : changes.validator,
+                            firstNonNull(changes.validationLevel, validationLevel, "strict"),
+                            firstNonNull(changes.validationAction, validationAction, "error"))
+                    .normalized();
+        }
+
+        private static String firstNonNull(final String first, final String second, final String fallback) {
+            return first != null ? first : second != null ? second : fallback;
         }
     }
 

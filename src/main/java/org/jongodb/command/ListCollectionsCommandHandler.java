@@ -56,7 +56,7 @@ public final class ListCollectionsCommandHandler implements CommandHandler {
 
         final List<BsonDocument> collectionDocuments = new ArrayList<>();
         for (final CommandStore.CollectionMetadata collection : store.listCollections(database)) {
-            final BsonDocument metadata = collectionDocument(collection.name(), nameOnly);
+            final BsonDocument metadata = collectionDocument(collection, nameOnly);
             if (matchesFilter(metadata, filter)) {
                 collectionDocuments.add(metadata);
             }
@@ -78,12 +78,13 @@ public final class ListCollectionsCommandHandler implements CommandHandler {
                 .append("ok", new BsonDouble(1.0));
     }
 
-    private static BsonDocument collectionDocument(final String name, final boolean nameOnly) {
+    private static BsonDocument collectionDocument(
+            final CommandStore.CollectionMetadata collection, final boolean nameOnly) {
         final BsonDocument document = new BsonDocument()
-                .append("name", new BsonString(name))
+                .append("name", new BsonString(collection.name()))
                 .append("type", new BsonString("collection"));
         if (!nameOnly) {
-            document.append("options", new BsonDocument())
+            document.append("options", optionsDocument(collection.validation()))
                     .append("info", new BsonDocument("readOnly", BsonBoolean.FALSE))
                     .append("idIndex", new BsonDocument()
                             .append("v", new BsonInt32(2))
@@ -91,6 +92,20 @@ public final class ListCollectionsCommandHandler implements CommandHandler {
                             .append("name", new BsonString("_id_")));
         }
         return document;
+    }
+
+    private static BsonDocument optionsDocument(final CommandStore.ValidationOptions validation) {
+        final BsonDocument options = new BsonDocument();
+        if (validation.validator() != null) {
+            options.append("validator", validation.validator());
+        }
+        if (validation.validationLevel() != null) {
+            options.append("validationLevel", new BsonString(validation.validationLevel()));
+        }
+        if (validation.validationAction() != null) {
+            options.append("validationAction", new BsonString(validation.validationAction()));
+        }
+        return options;
     }
 
     private static boolean matchesFilter(final BsonDocument document, final BsonDocument filter) {

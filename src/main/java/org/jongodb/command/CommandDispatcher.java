@@ -211,8 +211,20 @@ public final class CommandDispatcher {
         }
 
         @Override
-        public boolean createCollection(final String database, final String collection) {
-            return delegate().createCollection(database, collection);
+        public CommandStore withoutDocumentValidation() {
+            return delegate().withoutDocumentValidation();
+        }
+
+        @Override
+        public boolean createCollection(
+                final String database, final String collection, final ValidationOptions validation) {
+            return delegate().createCollection(database, collection, validation);
+        }
+
+        @Override
+        public void modifyValidation(
+                final String database, final String collection, final ValidationOptions changes) {
+            delegate().modifyValidation(database, collection, changes);
         }
 
         @Override

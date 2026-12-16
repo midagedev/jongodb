@@ -9,11 +9,8 @@ public final class CreateCollectionCommandHandler implements CommandHandler {
             "capped", "size", "max", "timeseries", "clusteredIndex", "viewOn", "pipeline", "collation", "encryptedFields",
             "expireAfterSeconds");
 
-    /** Options that are accepted and ignored: validation and storage tuning are not modelled. */
+    /** Options that are accepted and ignored: storage tuning is not modelled. */
     private static final Set<String> IGNORED_OPTIONS = Set.of(
-            "validator",
-            "validationLevel",
-            "validationAction",
             "storageEngine",
             "indexOptionDefaults",
             "autoIndexId",
@@ -37,7 +34,10 @@ public final class CreateCollectionCommandHandler implements CommandHandler {
             return CommandErrors.invalidNamespace("Invalid collection name: " + collection);
         }
         for (final String key : command.keySet()) {
-            if (key.equals("create") || IGNORED_OPTIONS.contains(key) || AdminCommandSupport.ENVELOPE_FIELDS.contains(key)) {
+            if (key.equals("create")
+                    || CollectionValidationOptions.FIELDS.contains(key)
+                    || IGNORED_OPTIONS.contains(key)
+                    || AdminCommandSupport.ENVELOPE_FIELDS.contains(key)) {
                 continue;
             }
             if (REJECTED_OPTIONS.contains(key)) {
@@ -49,8 +49,17 @@ public final class CreateCollectionCommandHandler implements CommandHandler {
             return CommandErrors.failedToParse("BSON field 'create." + key + "' is an unknown field.");
         }
 
-        if (!store.createCollection(database, collection)) {
-            return CommandErrors.namespaceExists("Collection already exists. NS: " + database + "." + collection);
+        final CollectionValidationOptions.ParseResult validation =
+                CollectionValidationOptions.parse(command, "create", database + "." + collection);
+        if (validation.error() != null) {
+            return validation.error();
+        }
+        try {
+            if (!store.createCollection(database, collection, validation.options())) {
+                return CommandErrors.namespaceExists("Collection already exists. NS: " + database + "." + collection);
+            }
+        } catch (final IllegalArgumentException exception) {
+            return CommandExceptionMapper.fromIllegalArgument(exception);
         }
         return AdminCommandSupport.ok(new BsonDocument());
     }

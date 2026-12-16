@@ -242,7 +242,7 @@ class BulkWriteCommandE2ETest {
                         .getInt32("index")
                         .getValue());
         assertEquals(
-                14,
+                2,
                 response.getArray("writeErrors")
                         .get(0)
                         .asDocument()
@@ -316,7 +316,7 @@ class BulkWriteCommandE2ETest {
 
     private static void assertCommandError(final BsonDocument response, final String codeName) {
         assertEquals(0.0, response.get("ok").asNumber().doubleValue());
-        assertEquals(14, response.getInt32("code").getValue());
+        assertEquals("BadValue".equals(codeName) ? 2 : 14, response.getInt32("code").getValue());
         assertEquals(codeName, response.getString("codeName").getValue());
         assertTrue(response.containsKey("errmsg"));
     }

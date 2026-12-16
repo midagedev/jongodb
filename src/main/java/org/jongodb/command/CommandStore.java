@@ -10,6 +10,11 @@ import org.jongodb.engine.CollationSupport;
 public interface CommandStore {
     int insert(String database, String collection, List<BsonDocument> documents);
 
+    /** This store with collection validators skipped, for commands that set {@code bypassDocumentValidation}. */
+    default CommandStore withoutDocumentValidation() {
+        return this;
+    }
+
     default List<CollectionMetadata> listCollections(final String database) {
         return List.of();
     }
@@ -27,9 +32,13 @@ public interface CommandStore {
     }
 
     /** Creates an empty collection; returns false when it already exists. */
-    default boolean createCollection(final String database, final String collection) {
+    default boolean createCollection(
+            final String database, final String collection, final ValidationOptions validation) {
         return false;
     }
+
+    /** Applies the non-null options to an existing collection; an empty validator removes the validator. */
+    default void modifyValidation(final String database, final String collection, final ValidationOptions changes) {}
 
     default void dropIndexes(final String database, final String collection, final List<String> names) {}
 
@@ -305,7 +314,16 @@ public interface CommandStore {
 
     record DeleteRequest(BsonDocument query, int limit) {}
 
-    record CollectionMetadata(String name) {}
+    record CollectionMetadata(String name, ValidationOptions validation) {
+        public CollectionMetadata(final String name) {
+            this(name, ValidationOptions.NONE);
+        }
+    }
+
+    /** A null component was not given by the client. */
+    record ValidationOptions(BsonDocument validator, String validationLevel, String validationAction) {
+        public static final ValidationOptions NONE = new ValidationOptions(null, null, null);
+    }
 
     record DropCollectionResult(boolean dropped, int nIndexesWas) {}
 

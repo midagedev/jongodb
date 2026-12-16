@@ -13,12 +13,17 @@ All notable changes to this project are documented in this file.
 - Query operators `$bitsAnySet`, `$bitsAllClear`, `$bitsAnyClear`, and top-level `$comment`; `$bitsAllSet` accepts binary data and bit positions above 63; `$type` accepts a list of types and every BSON type name and code.
 - `find` projections compute fields with aggregation expressions (`{total: {$multiply: ["$price", "$qty"]}}`, `"$name"`, literals). `findAndModify` uses the same projection, so `$slice`, `$elemMatch`, and positional `$` work there too.
 - `hint`, `min`, and `max` on `find`: results come back in the order of the hinted index and within its bounds, and `$natural: -1` reverses the scan.
+- Collection validators: `create` and `collMod` store `validator`, `validationLevel`, and `validationAction`, and every write path enforces them, including `$out`/`$merge` and transactions. A rejected document fails with `Document failed validation` (121) and `errInfo`; `bypassDocumentValidation` skips the check, `listCollections` reports the options, and state export/import keeps them. A validator the query matcher cannot evaluate is rejected instead of ignored.
+- `$jsonSchema` keywords `type`, `exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `minLength`/`maxLength`, `pattern`, `items`, `additionalItems`, `minItems`/`maxItems`, `uniqueItems`, `minProperties`/`maxProperties`, `patternProperties`, `dependencies`, `allOf`/`anyOf`/`oneOf`/`not`, `title`, and `description`.
 
 ### Changed
 - `$add`, `$subtract`, and `$multiply` over ints return an int and widen to long only when the result needs it; they always returned a long before. Doubles use binary arithmetic (`0.1 + 0.2` is `0.30000000000000004`), and any decimal operand gives a decimal result.
 - A malformed filter fails before any document is read. `{$bad: 1}`, a top-level `$not`, an empty `$or`, and a missing hinted index were accepted and returned nothing or everything; they are `BadValue` errors now, also on an empty collection. `$where` and `$text`, which matched nothing, are rejected as unsupported.
 - `find` rejects unknown fields (40415), a negative `limit` or `skip` (51024), and `returnKey`/`showRecordId`, which it ignored before.
+- `BadValue` errors carry code 2, as on the server, instead of 14. A filter error names the server's code where it has its own, such as 51091 for an invalid regular expression.
 - An unexpected failure while handling a command now answers with error code 1 (`InternalError`) instead of closing the connection.
+- `create` and `collMod` no longer ignore `validator`, so fixtures that violate their own validator now fail.
+- `update` runs its statements one by one, and a malformed `$jsonSchema` reports the server's error codes.
 - `$expr` in queries evaluates with the aggregation expression evaluator, so every supported aggregation expression works in `find`, `$match`, and `$lookup` pipelines. Comparisons now follow BSON type order (`{$gt: ["$name", 100]}` is true for a string) and an empty string is truthy, as on the server; unsupported operators report `aggregation.expression.<op>` instead of `query.expr_operator.<op>`.
 - Aggregation field paths traverse arrays: `$items.price` over an array of documents yields the array of each element's `price` instead of nothing.
 - Default local project version moved to `0.1.13-SNAPSHOT`.

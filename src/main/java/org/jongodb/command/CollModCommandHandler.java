@@ -5,11 +5,11 @@ import java.util.Set;
 import org.bson.BsonDocument;
 import org.bson.BsonInt64;
 import org.bson.BsonValue;
+import org.jongodb.engine.InvalidQueryException;
 
 public final class CollModCommandHandler implements CommandHandler {
-    /** Accepted and ignored: document validation and pre/post images are not modelled. */
-    private static final Set<String> IGNORED_OPTIONS = Set.of(
-            "validator", "validationLevel", "validationAction", "changeStreamPreAndPostImages", "recordPreImages");
+    /** Accepted and ignored: pre/post images are not modelled. */
+    private static final Set<String> IGNORED_OPTIONS = Set.of("changeStreamPreAndPostImages", "recordPreImages");
     private static final Set<String> INDEX_FIELDS = Set.of("name", "keyPattern", "expireAfterSeconds", "hidden");
 
     private final CommandStore store;
@@ -28,11 +28,17 @@ public final class CollModCommandHandler implements CommandHandler {
         for (final String key : command.keySet()) {
             if (key.equals("collMod")
                     || key.equals("index")
+                    || CollectionValidationOptions.FIELDS.contains(key)
                     || IGNORED_OPTIONS.contains(key)
                     || AdminCommandSupport.ENVELOPE_FIELDS.contains(key)) {
                 continue;
             }
             return CommandErrors.notImplemented("collMod option '" + key + "' is not supported");
+        }
+        final CollectionValidationOptions.ParseResult validation =
+                CollectionValidationOptions.parse(command, "collMod", database + "." + collection);
+        if (validation.error() != null) {
+            return validation.error();
         }
         if (!AdminCommandSupport.collectionExists(store, database, collection)) {
             return CommandErrors.namespaceNotFound(database + "." + collection);
@@ -40,7 +46,7 @@ public final class CollModCommandHandler implements CommandHandler {
 
         final BsonValue indexValue = command.get("index");
         if (indexValue == null) {
-            return AdminCommandSupport.ok(new BsonDocument());
+            return modify(database, collection, validation.options(), null, null);
         }
         if (!indexValue.isDocument()) {
             return CommandErrors.typeMismatch("collMod.index must be a document");
@@ -71,7 +77,7 @@ public final class CollModCommandHandler implements CommandHandler {
 
         final BsonValue expire = index.get("expireAfterSeconds");
         if (expire == null) {
-            return AdminCommandSupport.ok(new BsonDocument());
+            return modify(database, collection, validation.options(), null, null);
         }
         final Long newTtl;
         if (expire.isString() && "off".equals(expire.asString().getValue())) {
@@ -86,8 +92,31 @@ public final class CollModCommandHandler implements CommandHandler {
             return CommandErrors.badValue("no expireAfterSeconds field to update");
         }
 
-        final Long old = store.modifyIndexTtl(database, collection, target.name(), newTtl);
+        return modify(database, collection, validation.options(), target.name(), newTtl);
+    }
+
+    /** Applies validation first because only it can still fail; a null index name leaves the indexes alone. */
+    private BsonDocument modify(
+            final String database,
+            final String collection,
+            final CommandStore.ValidationOptions validation,
+            final String indexName,
+            final Long newTtl) {
+        try {
+            store.modifyValidation(database, collection, validation);
+        } catch (final InvalidQueryException exception) {
+            return CommandErrors.error(
+                    "Parsing of collection validator failed :: caused by :: " + exception.getMessage(),
+                    exception.code(),
+                    exception.codeName());
+        } catch (final IllegalArgumentException exception) {
+            return CommandExceptionMapper.fromIllegalArgument(exception);
+        }
         final BsonDocument response = new BsonDocument();
+        if (indexName == null) {
+            return AdminCommandSupport.ok(response);
+        }
+        final Long old = store.modifyIndexTtl(database, collection, indexName, newTtl);
         if (old != null) {
             response.append("expireAfterSeconds_old", new BsonInt64(old));
         }

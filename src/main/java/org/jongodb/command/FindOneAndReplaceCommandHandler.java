@@ -96,6 +96,7 @@ public final class FindOneAndReplaceCommandHandler implements CommandHandler {
 
         CommandCanonicalizer.appendIfPresent(command, translatedFindAndModify, "hint");
         CommandCanonicalizer.appendIfPresent(command, translatedFindAndModify, "collation");
+        CommandCanonicalizer.appendIfPresent(command, translatedFindAndModify, "bypassDocumentValidation");
 
         return findAndModifyCommandHandler.handle(translatedFindAndModify);
     }

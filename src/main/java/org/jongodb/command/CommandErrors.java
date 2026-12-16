@@ -1,11 +1,15 @@
 package org.jongodb.command;
 
 import java.util.List;
+import java.util.Locale;
 import org.bson.BsonArray;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
 import org.bson.BsonInt32;
 import org.bson.BsonString;
+import org.bson.BsonType;
+import org.bson.BsonValue;
+import org.jongodb.engine.DocumentValidationException;
 
 /**
  * Catalog of wire-compatible command errors used by command handlers.
@@ -14,7 +18,8 @@ final class CommandErrors {
     private static final int CODE_COMMAND_NOT_FOUND = 59;
     private static final int CODE_DOLLAR_PREFIXED_FIELD_NAME = 52;
     private static final int CODE_FAILED_TO_PARSE = 9;
-    private static final int CODE_INVALID_ARGUMENT = 14;
+    private static final int CODE_BAD_VALUE = 2;
+    private static final int CODE_TYPE_MISMATCH = 14;
     private static final int CODE_NOT_IMPLEMENTED = 238;
     private static final int CODE_NAMESPACE_NOT_FOUND = 26;
     private static final int CODE_CURSOR_NOT_FOUND = 43;
@@ -30,6 +35,7 @@ final class CommandErrors {
     private static final int CODE_INVALID_NAMESPACE = 73;
     private static final int CODE_ILLEGAL_OPERATION = 20;
     private static final int CODE_INVALID_OPTIONS = 72;
+    private static final int CODE_DOCUMENT_VALIDATION_FAILURE = 121;
 
     private CommandErrors() {}
 
@@ -38,7 +44,7 @@ final class CommandErrors {
     }
 
     static BsonDocument badValue(final String message) {
-        return error(message, CODE_INVALID_ARGUMENT, "BadValue");
+        return error(message, CODE_BAD_VALUE, "BadValue");
     }
 
     static BsonDocument failedToParse(final String message) {
@@ -55,7 +61,7 @@ final class CommandErrors {
     }
 
     static BsonDocument typeMismatch(final String message) {
-        return error(message, CODE_INVALID_ARGUMENT, "TypeMismatch");
+        return error(message, CODE_TYPE_MISMATCH, "TypeMismatch");
     }
 
     static BsonDocument dollarPrefixedIdField(final String fieldName) {
@@ -142,7 +148,45 @@ final class CommandErrors {
         return error("cursor not found: " + cursorId, CODE_CURSOR_NOT_FOUND, "CursorNotFound");
     }
 
-    private static BsonDocument error(final String message, final int code, final String codeName) {
+    static BsonDocument wrongFieldType(final String field, final BsonValue value, final String expected) {
+        return typeMismatch("BSON field '" + field + "' is the wrong type '" + typeName(value.getBsonType())
+                + "', expected " + expected);
+    }
+
+    /** {@code context} is the prefix the server puts before the message of commands that do not report writeErrors. */
+    static BsonDocument documentValidationFailure(final String context, final DocumentValidationException exception) {
+        return error(
+                        context + " :: caused by :: " + exception.getMessage(),
+                        CODE_DOCUMENT_VALIDATION_FAILURE,
+                        "DocumentValidationFailure")
+                .append("errInfo", EngineBackedCommandStore.toBsonDocument(exception.errInfo()));
+    }
+
+    /** Entry of {@code writeErrors}; the server sends no codeName there. */
+    static BsonDocument documentValidationWriteError(final int index, final DocumentValidationException exception) {
+        return new BsonDocument()
+                .append("index", new BsonInt32(index))
+                .append("code", new BsonInt32(CODE_DOCUMENT_VALIDATION_FAILURE))
+                .append("errmsg", new BsonString(exception.getMessage()))
+                .append("errInfo", EngineBackedCommandStore.toBsonDocument(exception.errInfo()));
+    }
+
+    private static String typeName(final BsonType type) {
+        return switch (type) {
+            case INT32 -> "int";
+            case INT64 -> "long";
+            case DOCUMENT -> "object";
+            case BOOLEAN -> "bool";
+            case DATE_TIME -> "date";
+            case OBJECT_ID -> "objectId";
+            case BINARY -> "binData";
+            case DECIMAL128 -> "decimal";
+            case REGULAR_EXPRESSION -> "regex";
+            default -> type.name().toLowerCase(Locale.ROOT);
+        };
+    }
+
+    static BsonDocument error(final String message, final int code, final String codeName) {
         return new BsonDocument()
                 .append("ok", new BsonDouble(0.0))
                 .append("errmsg", new BsonString(message))

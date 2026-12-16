@@ -36,8 +36,6 @@ public final class QueryMatcher {
 
     private static final Object MISSING = new Object();
 
-    private static final PathResolution NO_VALUES = new PathResolution(List.of(), true);
-
     private static final Set<String> TOP_LEVEL_OPERATORS = Set.of("$and", "$or", "$nor", "$expr", "$jsonSchema", "$comment");
 
     private static final Set<String> UNSUPPORTED_FIELD_OPERATORS = Set.of(
@@ -45,103 +43,11 @@ public final class QueryMatcher {
 
     private static final Set<String> DB_REF_FIELDS = Set.of("$ref", "$id", "$db");
 
-    private static final Map<Integer, String> TYPE_ALIASES = Map.ofEntries(
-            Map.entry(-1, "minKey"),
-            Map.entry(1, "double"),
-            Map.entry(2, "string"),
-            Map.entry(3, "object"),
-            Map.entry(4, "array"),
-            Map.entry(5, "binData"),
-            Map.entry(6, "undefined"),
-            Map.entry(7, "objectId"),
-            Map.entry(8, "bool"),
-            Map.entry(9, "date"),
-            Map.entry(10, "null"),
-            Map.entry(11, "regex"),
-            Map.entry(12, "dbPointer"),
-            Map.entry(13, "javascript"),
-            Map.entry(14, "symbol"),
-            Map.entry(15, "javascriptWithScope"),
-            Map.entry(16, "int"),
-            Map.entry(17, "timestamp"),
-            Map.entry(18, "long"),
-            Map.entry(19, "decimal"),
-            Map.entry(127, "maxKey"));
-
     private QueryMatcher() {}
 
-    /**
-     * Rejects a malformed filter before any document is read, so the error does not depend on the data.
-     * Operators that only evaluation can check ($expr, $jsonSchema) are left to it.
-     */
-    public static void validate(final Map<?, ?> filter) {
-        for (final Map.Entry<?, ?> entry : filter.entrySet()) {
-            final String key = String.valueOf(entry.getKey());
-            if (!key.startsWith("$")) {
-                validateField(entry.getValue());
-                continue;
-            }
-            switch (key) {
-                case "$and", "$or", "$nor" -> toDocumentList(key, entry.getValue()).forEach(QueryMatcher::validate);
-                case "$expr", "$jsonSchema", "$comment", "$alwaysTrue", "$alwaysFalse" -> {}
-                default -> throw unknownTopLevelOperator(key);
-            }
-        }
-    }
-
-    private static void validateField(final Object expected) {
-        if (isRegex(expected)) {
-            compileRegex(expected, null);
-        }
-        if (!isOperatorDocument(expected)) {
-            return;
-        }
-        final Map<?, ?> operators = (Map<?, ?>) expected;
-        for (final Map.Entry<?, ?> entry : operators.entrySet()) {
-            final Object operand = entry.getValue();
-            final String operator = String.valueOf(entry.getKey());
-            if (!operator.startsWith("$")) {
-                throw new IllegalArgumentException("unknown operator: " + operator);
-            }
-            switch (operator) {
-                case "$in", "$nin", "$all" -> {
-                    for (final Object item : asOperandList(operator, operand)) {
-                        if ("$all".equals(operator) && item instanceof Map<?, ?> map && map.containsKey("$elemMatch")) {
-                            validateField(item);
-                        } else if (isOperatorDocument(item)) {
-                            throw new IllegalArgumentException("cannot nest $ under " + operator);
-                        }
-                    }
-                }
-                case "$not" -> {
-                    if (isRegex(operand)) {
-                        compileRegex(operand, null);
-                    } else if (isOperatorDocument(operand)) {
-                        validateField(operand);
-                    } else {
-                        matchesFieldNot(NO_VALUES, operand);
-                    }
-                }
-                case "$elemMatch" -> {
-                    if (operand instanceof Map<?, ?> criteria
-                            && !criteria.isEmpty()
-                            && isOperatorDocument(criteria)
-                            && !TOP_LEVEL_OPERATORS.contains(String.valueOf(criteria.keySet().iterator().next()))) {
-                        validateField(criteria);
-                    } else {
-                        matchesElemMatch(NO_VALUES, operand);
-                    }
-                }
-                case "$regex", "$options" -> {
-                    if (!operators.containsKey("$regex")) {
-                        throw new IllegalArgumentException("$options needs a $regex");
-                    }
-                    compileRegex(operators.get("$regex"), operators.get("$options"));
-                }
-                // With no values to test, evaluation only parses the operand.
-                default -> matchesOperatorDocument(NO_VALUES, singleOperator(operator, operand));
-            }
-        }
+    /** Rejects a malformed filter before any document is read, so the error does not depend on the data. */
+    public static void validate(final Document filter) {
+        FilterSyntax.requireValid(filter);
     }
 
     static boolean matches(Document document, Document filter) {
@@ -214,7 +120,7 @@ public final class QueryMatcher {
             case "$expr":
                 return matchesExpression(document, definition);
             case "$jsonSchema":
-                return matchesJsonSchema(document, definition);
+                return JsonSchema.parse(definition).matches(document);
             default:
                 throw unknownTopLevelOperator(operator);
         }
@@ -303,7 +209,10 @@ public final class QueryMatcher {
             boolean matched;
             switch (operator) {
                 case "$eq":
-                    matched = matchesEq(path, operand);
+                    // {$eq: /x/} compares with a stored regex; only {field: /x/} runs the pattern.
+                    matched = isRegex(operand)
+                            ? path.anyValue(actual -> isRegex(actual) && regexEquals(actual, compileRegex(operand, null)))
+                            : matchesEq(path, operand);
                     break;
                 case "$ne":
                     matched = matchesNe(path, operand);
@@ -403,7 +312,12 @@ public final class QueryMatcher {
         // A numeric segment addresses a position and, in elements that are documents, also a field of that name.
         final Integer index = parseArrayIndexSegment(segments[segmentIndex]);
         if (index != null && index < list.size()) {
-            descend(list.get(index), segments, segmentIndex + 1, values);
+            final Object item = list.get(index);
+            if (item instanceof List<?> && segmentIndex + 1 == segments.length) {
+                values.add(new Positioned(item));
+            } else {
+                descend(item, segments, segmentIndex + 1, values);
+            }
         }
         for (Object item : list) {
             if (item instanceof Map<?, ?> map && (index == null || map.containsKey(segments[segmentIndex]))) {
@@ -554,46 +468,13 @@ public final class QueryMatcher {
     }
 
     private static TypePredicate parseSingleType(final Object operand) {
-        if (operand instanceof Number numberOperand) {
-            final double code = numberOperand.doubleValue();
-            final String alias = code == Math.rint(code) ? TYPE_ALIASES.get((int) code) : null;
-            if (alias == null) {
-                throw new IllegalArgumentException("Invalid numerical type code: " + operand);
-            }
-            return typePredicate(alias);
+        if (operand instanceof Number number && BsonTypeNames.isCode(number.intValue())) {
+            return value -> BsonTypeNames.matches(value, number.intValue());
         }
-        if (operand instanceof String alias) {
-            return typePredicate(alias);
+        if (operand instanceof String alias && BsonTypeNames.isAlias(alias)) {
+            return value -> BsonTypeNames.matches(value, alias);
         }
-        throw new IllegalArgumentException("type must be represented as a number or a string");
-    }
-
-    private static TypePredicate typePredicate(final String alias) {
-        return switch (alias) {
-            case "number" -> value -> value instanceof Number;
-            case "double" -> value -> value instanceof Double || value instanceof Float;
-            case "string" -> value -> value instanceof String;
-            case "object" -> value -> value instanceof Map<?, ?>;
-            case "array" -> value -> value instanceof List<?>;
-            case "binData" -> value -> value instanceof Binary || value instanceof byte[] || value instanceof UUID;
-            case "undefined" -> value -> value instanceof BsonUndefined;
-            case "objectId" -> value -> value instanceof ObjectId;
-            case "bool" -> value -> value instanceof Boolean;
-            case "date" -> value -> value instanceof java.util.Date || value instanceof Instant;
-            case "null" -> value -> value == null;
-            case "regex" -> QueryMatcher::isRegex;
-            case "dbPointer" -> value -> value instanceof BsonDbPointer;
-            case "javascript" -> value -> value instanceof Code && !(value instanceof CodeWithScope);
-            case "symbol" -> value -> value instanceof Symbol;
-            case "javascriptWithScope" -> value -> value instanceof CodeWithScope || value instanceof CodeWScope;
-            case "int" -> value -> value instanceof Integer;
-            case "timestamp" -> value -> value instanceof BsonTimestamp;
-            case "long" -> value -> value instanceof Long;
-            case "decimal" -> value -> value instanceof Decimal128 || value instanceof BigDecimal;
-            case "minKey" -> value -> value instanceof MinKey;
-            case "maxKey" -> value -> value instanceof MaxKey;
-            default -> throw new IllegalArgumentException("Unknown type name alias: " + alias);
-        };
+        throw new IllegalArgumentException("unknown $type operand: " + operand);
     }
 
     private static boolean matchesSize(PathResolution path, Object operand) {
@@ -636,21 +517,18 @@ public final class QueryMatcher {
     }
 
     private static boolean matchesElemMatchElement(Object element, Map<?, ?> rawCriteria) {
-        final Map<String, Object> criteria = toStringKeyedMap(rawCriteria, "$elemMatch criteria");
-        if (hasLogicalCombinator(criteria)) {
-            for (Map.Entry<String, Object> entry : criteria.entrySet()) {
-                if (!matchesElemMatchClause(element, entry.getKey(), entry.getValue())) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        if (isOperatorDocument(criteria)) {
+        final Document criteria = toDocument("$elemMatch", rawCriteria);
+        if (isValueCriteria(criteria)) {
             return matchesOperatorDocument(PathResolution.element(element), criteria);
         }
-
         final Document elementDocument = elementDocument(element);
-        return elementDocument != null && matches(elementDocument, toDocument("$elemMatch", criteria));
+        return elementDocument != null && matches(elementDocument, criteria);
+    }
+
+    /** {@code {$gt: 1}} tests an element itself; field names and logical operators query it as a document. */
+    static boolean isValueCriteria(final Map<?, ?> criteria) {
+        return isOperatorDocument(criteria)
+                && !TOP_LEVEL_OPERATORS.contains(String.valueOf(criteria.keySet().iterator().next()));
     }
 
     // Field criteria see an element that is an array as a document keyed by position.
@@ -666,61 +544,6 @@ public final class QueryMatcher {
             positions.put(Integer.toString(index), list.get(index));
         }
         return positions;
-    }
-
-    private static boolean hasLogicalCombinator(final Map<String, Object> criteria) {
-        return criteria.containsKey("$and") || criteria.containsKey("$or") || criteria.containsKey("$nor");
-    }
-
-    private static boolean matchesElemMatchClause(final Object element, final String operator, final Object operand) {
-        return switch (operator) {
-            case "$and" -> {
-                for (Document clause : toDocumentList("$and", operand)) {
-                    rejectQueryOperator(clause);
-                    if (!matchesElemMatchElement(element, clause)) {
-                        yield false;
-                    }
-                }
-                yield true;
-            }
-            case "$or" -> {
-                boolean matched = false;
-                for (Document clause : toDocumentList("$or", operand)) {
-                    rejectQueryOperator(clause);
-                    if (matchesElemMatchElement(element, clause)) {
-                        matched = true;
-                        break;
-                    }
-                }
-                yield matched;
-            }
-            case "$nor" -> {
-                for (Document clause : toDocumentList("$nor", operand)) {
-                    rejectQueryOperator(clause);
-                    if (matchesElemMatchElement(element, clause)) {
-                        yield false;
-                    }
-                }
-                yield true;
-            }
-            default -> {
-                if (operator.startsWith("$")) {
-                    yield matchesOperatorDocument(
-                            PathResolution.element(element), singleOperator(operator, operand));
-                }
-                // A field predicate beside $and/$or/$nor applies to the element document, like in a query.
-                final Document elementDocument = elementDocument(element);
-                yield elementDocument != null && matches(elementDocument, new Document(operator, operand));
-            }
-        };
-    }
-
-    private static void rejectQueryOperator(final Document clause) {
-        for (final String key : clause.keySet()) {
-            if (key.startsWith("$") && !TOP_LEVEL_OPERATORS.contains(key)) {
-                throw unknownTopLevelOperator(key);
-            }
-        }
     }
 
     private static Map<String, Object> singleOperator(final String operator, final Object operand) {
@@ -899,7 +722,7 @@ public final class QueryMatcher {
         return Pattern.compile(expression, flags);
     }
 
-    private static int parseRegexFlags(Object rawOptions) {
+    static int parseRegexFlags(Object rawOptions) {
         if (rawOptions == null) {
             return 0;
         }
@@ -944,7 +767,7 @@ public final class QueryMatcher {
     }
 
     // The first key decides: {$gt: 1} is a predicate, {k: 1} a value. A DBRef is a value although its keys start with $.
-    private static boolean isOperatorDocument(Object value) {
+    static boolean isOperatorDocument(Object value) {
         if (!(value instanceof Map<?, ?> mapValue) || mapValue.isEmpty()) {
             return false;
         }
@@ -968,178 +791,6 @@ public final class QueryMatcher {
         return config == null ? CollationSupport.Config.simple() : config;
     }
 
-    private static boolean matchesJsonSchema(final Document document, final Object schema) {
-        if (!(schema instanceof Map<?, ?> rawSchema)) {
-            throw new IllegalArgumentException("$jsonSchema requires a document");
-        }
-        return jsonSchemaMatches(document, toStringKeyedMap(rawSchema, "$jsonSchema"));
-    }
-
-    private static boolean jsonSchemaMatches(final Object value, final Map<String, Object> schema) {
-        if (schema.containsKey("bsonType") && !jsonSchemaBsonType(value, schema.get("bsonType"))) {
-            return false;
-        }
-        if (schema.containsKey("enum") && !jsonSchemaEnum(value, schema.get("enum"))) {
-            return false;
-        }
-        if (schema.containsKey("minimum") && !jsonSchemaBound(value, schema.get("minimum"), true)) {
-            return false;
-        }
-        if (schema.containsKey("maximum") && !jsonSchemaBound(value, schema.get("maximum"), false)) {
-            return false;
-        }
-        if (!schema.containsKey("required")
-                && !schema.containsKey("properties")
-                && !schema.containsKey("additionalProperties")) {
-            return true;
-        }
-        if (!(value instanceof Map<?, ?> rawObject) || value instanceof List<?>) {
-            return true;
-        }
-        final Map<String, Object> object = toStringKeyedMap(rawObject, "$jsonSchema value");
-        if (schema.containsKey("required") && !jsonSchemaRequired(object, schema.get("required"))) {
-            return false;
-        }
-        final Map<String, Object> properties = schema.containsKey("properties")
-                ? jsonSchemaProperties(schema.get("properties"))
-                : Map.of();
-        for (final Map.Entry<String, Object> property : properties.entrySet()) {
-            if (!object.containsKey(property.getKey())) {
-                continue;
-            }
-            if (!(property.getValue() instanceof Map<?, ?> propertySchema)) {
-                throw new IllegalArgumentException("$jsonSchema properties values must be documents");
-            }
-            if (!jsonSchemaMatches(object.get(property.getKey()), toStringKeyedMap(propertySchema, "$jsonSchema properties"))) {
-                return false;
-            }
-        }
-        if (schema.containsKey("additionalProperties")
-                && !jsonSchemaAdditionalProperties(object, properties, schema.get("additionalProperties"))) {
-            return false;
-        }
-        return true;
-    }
-
-    private static boolean jsonSchemaBsonType(final Object value, final Object operand) {
-        if (operand instanceof String typeName) {
-            return jsonSchemaBsonTypeName(value, typeName);
-        }
-        if (operand instanceof List<?> typeNames) {
-            if (typeNames.isEmpty()) {
-                return false;
-            }
-            for (final Object typeName : typeNames) {
-                if (!(typeName instanceof String name)) {
-                    throw new IllegalArgumentException("$jsonSchema bsonType array must contain strings");
-                }
-                if (jsonSchemaBsonTypeName(value, name)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        throw new IllegalArgumentException("$jsonSchema bsonType must be a string or an array of strings");
-    }
-
-    private static boolean jsonSchemaBsonTypeName(final Object value, final String typeName) {
-        return switch (typeName) {
-            case "double" -> value instanceof Double || value instanceof Float;
-            case "string" -> value instanceof String;
-            case "object" -> value instanceof Map<?, ?> && !(value instanceof List<?>);
-            case "array" -> value instanceof List<?>;
-            case "binData" -> value instanceof org.bson.types.Binary || value instanceof byte[];
-            case "objectId" -> value instanceof ObjectId;
-            case "bool", "boolean" -> value instanceof Boolean;
-            case "date" -> value instanceof java.util.Date || value instanceof Instant;
-            case "null" -> value == null;
-            case "regex" -> value instanceof Pattern || value instanceof BsonRegularExpression;
-            case "int" -> value instanceof Integer;
-            case "long" -> value instanceof Long;
-            case "decimal" -> value instanceof Decimal128 || value instanceof BigDecimal;
-            case "number" -> value instanceof Number;
-            case "timestamp" -> value instanceof org.bson.BsonTimestamp;
-            case "minKey" -> value instanceof org.bson.types.MinKey;
-            case "maxKey" -> value instanceof org.bson.types.MaxKey;
-            default -> throw new IllegalArgumentException("$jsonSchema bsonType is not supported: " + typeName);
-        };
-    }
-
-    private static boolean jsonSchemaEnum(final Object value, final Object operand) {
-        if (!(operand instanceof List<?> allowed)) {
-            throw new IllegalArgumentException("$jsonSchema enum must be an array");
-        }
-        for (final Object candidate : allowed) {
-            // $jsonSchema enum compares like $_internalSchemaEq: numbers by value, strings ignore the query collation.
-            if (valueEquals(value, candidate, CollationSupport.Config.simple())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean jsonSchemaBound(final Object value, final Object bound, final boolean minimum) {
-        if (!(bound instanceof Number boundNumber)) {
-            throw new IllegalArgumentException(
-                    "$jsonSchema " + (minimum ? "minimum" : "maximum") + " must be a number");
-        }
-        if (!(value instanceof Number valueNumber)) {
-            return true;
-        }
-        final int compared = compareNumbers(valueNumber, boundNumber);
-        return minimum ? compared >= 0 : compared <= 0;
-    }
-
-    private static boolean jsonSchemaRequired(final Map<String, Object> object, final Object operand) {
-        if (!(operand instanceof List<?> requiredNames)) {
-            throw new IllegalArgumentException("$jsonSchema required must be an array of strings");
-        }
-        for (final Object requiredName : requiredNames) {
-            if (!(requiredName instanceof String name)) {
-                throw new IllegalArgumentException("$jsonSchema required must be an array of strings");
-            }
-            if (!object.containsKey(name)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static Map<String, Object> jsonSchemaProperties(final Object operand) {
-        if (!(operand instanceof Map<?, ?> rawProperties)) {
-            throw new IllegalArgumentException("$jsonSchema properties must be a document");
-        }
-        return toStringKeyedMap(rawProperties, "$jsonSchema properties");
-    }
-
-    private static boolean jsonSchemaAdditionalProperties(
-            final Map<String, Object> object, final Map<String, Object> properties, final Object operand) {
-        if (operand instanceof Boolean allowed) {
-            if (allowed) {
-                return true;
-            }
-            for (final String key : object.keySet()) {
-                if (!properties.containsKey(key)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        if (operand instanceof Map<?, ?> rawSchema) {
-            final Map<String, Object> schema = toStringKeyedMap(rawSchema, "$jsonSchema additionalProperties");
-            for (final Map.Entry<String, Object> entry : object.entrySet()) {
-                if (properties.containsKey(entry.getKey())) {
-                    continue;
-                }
-                if (!jsonSchemaMatches(entry.getValue(), schema)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        throw new IllegalArgumentException("$jsonSchema additionalProperties must be a boolean or a document");
-    }
-
     private enum ComparisonOperator {
         GT,
         GTE,
@@ -1150,6 +801,9 @@ public final class QueryMatcher {
     private interface TypePredicate {
         boolean matches(Object value);
     }
+
+    /** An array reached by its position in another array; unlike other arrays it is not searched for elements. */
+    private record Positioned(Object array) {}
 
     private record PathResolution(List<Object> values, boolean expandArrays) {
         /** A single array element under {@code $elemMatch}: an element that is itself an array is not searched. */
@@ -1164,7 +818,7 @@ public final class QueryMatcher {
         /** Tests each value the path reaches, with an array as one value. */
         private boolean anyLeaf(final Predicate<Object> predicate) {
             for (final Object value : values) {
-                if (predicate.test(value)) {
+                if (predicate.test(value instanceof Positioned positioned ? positioned.array() : value)) {
                     return true;
                 }
             }
@@ -1174,7 +828,7 @@ public final class QueryMatcher {
         /** Tests each value the path reaches; an array is tested as a whole and element by element. */
         private boolean anyValue(final Predicate<Object> predicate) {
             for (final Object value : values) {
-                if (predicate.test(value)) {
+                if (predicate.test(value instanceof Positioned positioned ? positioned.array() : value)) {
                     return true;
                 }
                 if (expandArrays && value instanceof List<?> list) {
