@@ -166,10 +166,13 @@ Supported metadata paths:
 - `expireAfterSeconds` metadata
 - tier-0 TTL pruning for single-field non-partial TTL indexes
 - unique keys compare numbers by value (`1`, `1L`, `1.0` collide)
+- unique keys on array paths are multikey: each array element (or each element's sub-path, e.g. `items.key`) is a separate key, numeric segments (`items.0.key`) address a position, a value repeated within one document is allowed, and an element without the sub-path keys as `null` (skipped by `sparse`)
 
 Current limitations:
 - collation runtime semantics are subset-only (`locale`/`strength`/`caseLevel`)
 - TTL runtime behavior is lazy, in-process, and limited to date-like values on single-field non-partial indexes
+- an empty array keys as `null` in unique indexes (MongoDB uses `undefined`), so `tags: []` also collides with a missing or `null` `tags`
+- compound unique indexes over two array fields are not rejected with `cannot index parallel arrays` (171); every element combination is checked as a key instead
 
 ## Transactions
 

@@ -1,0 +1,88 @@
+package org.jongodb.engine;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Resolves an index key path the way MongoDB generates multikey index entries: an array met along the path yields
+ * one value per element, a numeric segment addresses an array position, and an element without the remaining path
+ * yields {@link #MISSING}.
+ */
+final class IndexKeyPaths {
+    /** Marks a value absent from the document, as opposed to an explicit {@code null}. */
+    static final Object MISSING = new Object() {
+        @Override
+        public String toString() {
+            return "MISSING";
+        }
+    };
+
+    private IndexKeyPaths() {}
+
+    /** Returns the values the path contributes to index keys; never empty. */
+    static List<Object> values(final Map<?, ?> document, final String path) {
+        final List<Object> values = new ArrayList<>(1);
+        collect(document, path.split("\\.", -1), 0, values);
+        return values;
+    }
+
+    private static void collect(final Object current, final String[] segments, final int index, final List<Object> out) {
+        if (index == segments.length) {
+            if (current instanceof List<?> list) {
+                if (list.isEmpty()) {
+                    // MongoDB indexes an empty array as `undefined`; treated as null here.
+                    out.add(null);
+                } else {
+                    out.addAll(list);
+                }
+            } else {
+                out.add(current);
+            }
+            return;
+        }
+        final String segment = segments[index];
+        if (current instanceof Map<?, ?> map) {
+            if (!map.containsKey(segment)) {
+                out.add(MISSING);
+                return;
+            }
+            collect(map.get(segment), segments, index + 1, out);
+            return;
+        }
+        if (current instanceof List<?> list) {
+            final int position = arrayPosition(segment);
+            if (position >= 0 && position < list.size()) {
+                collect(list.get(position), segments, index + 1, out);
+                return;
+            }
+            if (list.isEmpty()) {
+                out.add(MISSING);
+                return;
+            }
+            for (final Object element : list) {
+                if (element instanceof Map<?, ?>) {
+                    collect(element, segments, index, out);
+                } else {
+                    // Scalars and nested arrays have no sub-path; MongoDB does not descend into nested arrays.
+                    out.add(MISSING);
+                }
+            }
+            return;
+        }
+        out.add(MISSING);
+    }
+
+    private static int arrayPosition(final String segment) {
+        if (segment.isEmpty() || segment.length() > 9) {
+            return -1;
+        }
+        for (int i = 0; i < segment.length(); i++) {
+            final char c = segment.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+        }
+        return Integer.parseInt(segment);
+    }
+}

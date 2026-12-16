@@ -241,12 +241,218 @@ class InMemoryCollectionStoreUniqueIndexTest {
                 () -> documents.insertMany(List.of(
                         new Document("_id", 2).append("profile", new Document("b", 2L).append("a", 1.0d)))));
 
-        final InMemoryCollectionStore arrays = storeWithUniqueIndex("tags", null);
-        arrays.insertMany(List.of(new Document("_id", 1).append("tags", List.of(1, 2))));
+        final InMemoryCollectionStore nestedArrays = storeWithUniqueIndex("tags", null);
+        nestedArrays.insertMany(List.of(new Document("_id", 1).append("tags", List.of(List.of(1, 2)))));
         assertThrows(
                 DuplicateKeyException.class,
-                () -> arrays.insertMany(List.of(new Document("_id", 2).append("tags", List.of(1L, 2.0d)))));
-        assertDoesNotThrow(() -> arrays.insertMany(List.of(new Document("_id", 3).append("tags", List.of(2, 1)))));
+                () -> nestedArrays.insertMany(
+                        List.of(new Document("_id", 2).append("tags", List.of(List.of(1L, 2.0d))))));
+        assertDoesNotThrow(() -> nestedArrays.insertMany(
+                List.of(new Document("_id", 3).append("tags", List.of(List.of(2, 1))))));
+    }
+
+    @Test
+    void arrayOfDocumentsIndexesEachElementPath() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("items.key", null);
+        store.insertMany(List.of(new Document("_id", 1).append("items", List.of(new Document("key", "a")))));
+        assertDoesNotThrow(() -> store.insertMany(List.of(new Document("_id", 2)
+                .append("items", List.of(new Document("key", "b"), new Document("key", "c"))))));
+
+        final DuplicateKeyException error = assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 3)
+                        .append("items", List.of(new Document("key", "d"), new Document("key", "c"))))));
+        assertTrue(error.getMessage().contains("dup key: { items.key: \"c\" }"), error.getMessage());
+        assertEquals(2, store.findAll().size());
+    }
+
+    @Test
+    void scalarArrayIndexesEachElement() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("tags", null);
+        store.insertMany(List.of(
+                new Document("_id", 1).append("tags", List.of("x", "y")),
+                new Document("_id", 2).append("tags", List.of("z"))));
+
+        final DuplicateKeyException error = assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 3).append("tags", List.of("y")))));
+        assertTrue(error.getMessage().contains("tags: \"y\""), error.getMessage());
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 4).append("tags", "x"))));
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(
+                        new Document("_id", 5).append("tags", List.of("p")),
+                        new Document("_id", 6).append("tags", List.of("q", "p")))));
+        assertEquals(2, store.findAll().size());
+    }
+
+    @Test
+    void repeatedValueWithinOneDocumentIsAllowed() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("tags", null);
+        assertDoesNotThrow(() -> store.insertMany(List.of(new Document("_id", 1).append("tags", List.of("a", "a")))));
+        assertDoesNotThrow(() -> store.insertMany(List.of(new Document("_id", 2)
+                .append("tags", List.of("b", "c", "b")))));
+        assertDoesNotThrow(() -> store.update(
+                new Document("_id", 1),
+                new Document("$set", new Document("tags", List.of("a", "d", "a"))),
+                false,
+                false));
+
+        final InMemoryCollectionStore nested = storeWithUniqueIndex("items.key", null);
+        assertDoesNotThrow(() -> nested.insertMany(List.of(new Document("_id", 1)
+                .append("items", List.of(new Document("key", "a"), new Document("key", "a"))))));
+        assertEquals(1, nested.findAll().size());
+    }
+
+    @Test
+    void updatePushingExistingKeyIntoArrayIsRejected() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("tags", null);
+        store.insertMany(List.of(
+                new Document("_id", 1).append("tags", List.of("a", "b")),
+                new Document("_id", 2).append("tags", List.of("c"))));
+
+        final DuplicateKeyException error = assertThrows(
+                DuplicateKeyException.class,
+                () -> store.update(
+                        new Document("_id", 2),
+                        new Document("$push", new Document("tags", "b")),
+                        false,
+                        false));
+        assertTrue(error.getMessage().contains("tags: \"b\""), error.getMessage());
+        assertEquals(List.of("c"), store.find(new Document("_id", 2)).get(0).getList("tags", String.class));
+
+        assertDoesNotThrow(() -> store.update(
+                new Document("_id", 2),
+                new Document("$push", new Document("tags", "d")),
+                false,
+                false));
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.update(
+                        new Document("_id", 1),
+                        new Document("$set", new Document("tags", List.of("x", "d"))),
+                        false,
+                        false));
+    }
+
+    @Test
+    void upsertWithArrayKeyCollidingWithStoredElementIsRejected() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("items.key", null);
+        store.insertMany(List.of(new Document("_id", 1)
+                .append("items", List.of(new Document("key", "a"), new Document("key", "b")))));
+
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.update(
+                        new Document("_id", "new"),
+                        new Document("$set", new Document("items", List.of(new Document("key", "b")))),
+                        false,
+                        true));
+        assertEquals(1, store.findAll().size());
+
+        assertDoesNotThrow(() -> store.update(
+                new Document("_id", "new"),
+                new Document("$set", new Document("items", List.of(new Document("key", "c")))),
+                false,
+                true));
+        assertEquals(2, store.findAll().size());
+    }
+
+    @Test
+    void elementsWithoutThePathIndexAsNull() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("items.key", null);
+        store.insertMany(List.of(new Document("_id", 1)
+                .append("items", List.of(new Document("key", "a"), new Document("other", 1)))));
+
+        final DuplicateKeyException elementMissing = assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 2)
+                        .append("items", List.of(new Document("key", "b"), new Document("other", 2))))));
+        assertTrue(elementMissing.getMessage().contains("items.key: null"), elementMissing.getMessage());
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 3))));
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 4).append("items", List.of("scalar")))));
+        assertEquals(1, store.findAll().size());
+    }
+
+    @Test
+    void emptyArraysCollideWithEachOther() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("tags", null);
+        store.insertMany(List.of(new Document("_id", 1).append("tags", List.of())));
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 2).append("tags", List.of()))));
+        assertEquals(1, store.findAll().size());
+    }
+
+    @Test
+    void numericSegmentAddressesArrayPosition() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("items.0.key", null);
+        store.insertMany(List.of(new Document("_id", 1)
+                .append("items", List.of(new Document("key", "a"), new Document("key", "b")))));
+        assertDoesNotThrow(() -> store.insertMany(List.of(new Document("_id", 2)
+                .append("items", List.of(new Document("key", "b"), new Document("key", "a"))))));
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 3)
+                        .append("items", List.of(new Document("key", "a"))))));
+    }
+
+    @Test
+    void compoundIndexWithOneArrayFieldPairsScalarWithEachElement() {
+        final InMemoryCollectionStore store = new InMemoryCollectionStore();
+        store.createIndexes(List.of(new CollectionStore.IndexDefinition(
+                "owner_1_tags_1", new Document("owner", 1).append("tags", 1), true, false, null, null, null)));
+        store.insertMany(List.of(new Document("_id", 1).append("owner", "u1").append("tags", List.of("a", "b"))));
+        assertDoesNotThrow(() -> store.insertMany(List.of(
+                new Document("_id", 2).append("owner", "u2").append("tags", List.of("a", "b")))));
+
+        final DuplicateKeyException error = assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(
+                        new Document("_id", 3).append("owner", "u1").append("tags", List.of("c", "b")))));
+        assertTrue(error.getMessage().contains("dup key: { owner: \"u1\", tags: \"b\" }"), error.getMessage());
+        assertEquals(2, store.findAll().size());
+    }
+
+    @Test
+    void sparseMultikeyIndexSkipsElementsWithoutThePath() {
+        final InMemoryCollectionStore store = new InMemoryCollectionStore();
+        store.createIndexes(List.of(new CollectionStore.IndexDefinition(
+                "items.key_1", new Document("items.key", 1), true, true, null, null, null)));
+        store.insertMany(List.of(
+                new Document("_id", 1),
+                new Document("_id", 2).append("items", List.of(new Document("other", 1))),
+                new Document("_id", 3).append("items", List.of(new Document("key", "a"), new Document("other", 2))),
+                new Document("_id", 4).append("items", List.of(new Document("key", "b"), new Document("other", 3)))));
+
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 5)
+                        .append("items", List.of(new Document("other", 4), new Document("key", "a"))))));
+        store.insertMany(List.of(new Document("_id", 6).append("items", List.of(new Document("key", null)))));
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 7)
+                        .append("items", List.of(new Document("key", null))))));
+        assertEquals(5, store.findAll().size());
+    }
+
+    @Test
+    void createIndexRejectsExistingMultikeyDuplicates() {
+        final InMemoryCollectionStore store = new InMemoryCollectionStore();
+        store.insertMany(List.of(
+                new Document("_id", 1).append("tags", List.of("a", "b")),
+                new Document("_id", 2).append("tags", List.of("b", "c"))));
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.createIndexes(List.of(new CollectionStore.IndexDefinition(
+                        "tags_1", new Document("tags", 1), true, false, null, null, null))));
     }
 
     @Test
