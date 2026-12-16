@@ -11,7 +11,7 @@ The numbers quoted in the top-level `README.md` come from this module. Recorded 
 
 ```bash
 cd benchmarks/spring-mongo-comparison
-python3 run.py            # full run, about 15 minutes, writes results/latest.{json,md}
+python3 run.py            # full run, 15-25 minutes, writes results/latest.{json,md}
 python3 run.py --quick    # smoke test with a handful of samples
 python3 run.py --backends jongodb   # jongodb only, no Docker needed
 ```
@@ -78,13 +78,15 @@ JVM. Backends alternate order every round. Each phase discards one warm-up round
 | Parallel | 4 `SuiteProbe` JVMs started together | 5 timing, 3 resources |
 | Operations | `OperationProbe`: 300 warm-up + 1,000 measured calls per operation, at 100 / 1,000 / 20,000 documents | 5 forks |
 
+`python3 run.py --render results/<run>.json` re-renders the Markdown report of a recorded run.
+
 Reported values are medians. For operation latency each fork computes its own p50 and p95, and the
 report takes the median of those across forks.
 
 Memory is reported per location, because the two backends keep it in different places:
 
-- **Test JVM**: peak RSS of the process (`ru_maxrss`), heap peak (sum of heap pool peaks), heap used
-  after a forced GC.
+- **Test JVM**: peak RSS of the process (`ru_maxrss`, taken from the timing runs), heap peak (sum of
+  heap pool peaks), heap used after a forced GC.
 - **mongod container**: cgroup v2 `memory.current` and `memory.peak`, CPU from `cpu.stat`
   `usage_usec`, read with `docker exec`.
 - **Ryuk sidecar**: `docker stats` for the reaper container Testcontainers starts per session.

@@ -276,6 +276,11 @@ def med(block: dict | None, key: str):
     return block[key]["median"]
 
 
+def micros(block: dict | None, key: str):
+    value = med(block, key)
+    return None if value is None else value / 1e6
+
+
 def fmt_ms(value) -> str:
     if value is None:
         return "–"
@@ -283,7 +288,7 @@ def fmt_ms(value) -> str:
 
 
 def fmt_mb(value) -> str:
-    return "–" if value is None else f"{value / (1024 * 1024):.0f} MB"
+    return "–" if value is None else f"{value / (1024 * 1024):.0f} MiB"
 
 
 def fmt_us(value) -> str:
@@ -361,22 +366,26 @@ def render(report: dict) -> str:
     rows = [
         columns("Backend start → first `ping` reply", {b: med(startup[b], "startToFirstPingMillis") for b in backends}, fmt_ms),
         columns("Whole process (JVM start → exit)", {b: med(startup[b], "processWallMillis") for b in backends}, fmt_ms),
-        columns("Test JVM peak RSS", {b: med(sres[b], "processPeakRssBytes") for b in backends}, fmt_mb),
+        columns("Test JVM CPU time (user + sys)", {b: med(startup[b], "processCpuSeconds") for b in backends}, fmt_s),
+        columns("mongod container CPU time", {b: micros(sres[b], "mongoContainerCpuMicros") for b in backends}, fmt_s),
+        columns("Test JVM peak RSS", {b: med(startup[b], "processPeakRssBytes") for b in backends}, fmt_mb),
         columns("Heap retained by the started backend", {b: med(sres[b], "heapAddedByStartupBytes") for b in backends}, fmt_mb),
         columns("Classes loaded to start it", {b: med(sres[b], "classesLoadedByStartup") for b in backends}, lambda v: "–" if v is None else f"{v:.0f}"),
-        columns("mongod container memory, idle", {b: med(sres[b], "mongoContainerMemoryCurrentBytes") for b in backends}, fmt_mb),
+        columns("mongod container memory, peak while starting", {b: med(sres[b], "mongoContainerMemoryPeakBytes") for b in backends}, fmt_mb),
+        columns("mongod container memory, idle after start", {b: med(sres[b], "mongoContainerMemoryCurrentBytes") for b in backends}, fmt_mb),
         columns("Ryuk sidecar container memory", {b: med(sres[b], "ryukContainerMemoryBytes") for b in backends}, fmt_mb),
     ]
     totals = {
-        b: add(med(sres[b], "processPeakRssBytes"), med(sres[b], "mongoContainerMemoryCurrentBytes") or 0, med(sres[b], "ryukContainerMemoryBytes") or 0)
+        b: add(med(startup[b], "processPeakRssBytes"), med(sres[b], "mongoContainerMemoryPeakBytes") or 0, med(sres[b], "ryukContainerMemoryBytes") or 0)
         for b in backends
     }
-    rows.append(columns("**Total memory to have an empty database up**", totals, fmt_mb))
+    rows.append(columns("**Total peak memory to get an empty database (JVM + containers)**", totals, fmt_mb))
     table(
         "Bringing the backend up",
         header,
         rows,
-        f"Fresh JVM per sample, {cfg['startupSamples']} timing samples and {cfg['resourceSamples']} resource samples per backend (medians), image already pulled.",
+        f"Fresh JVM per sample, {cfg['startupSamples']} timing samples and {cfg['resourceSamples']} resource samples per backend (medians), image already pulled. "
+        "Container memory is what the cgroup is charged, page cache included.",
     )
 
     suite, ures = report["suite"], report["suiteResources"]
@@ -385,15 +394,15 @@ def render(report: dict) -> str:
     rows = [
         columns("Whole process (JVM start → exit)", {b: med(suite[b], "processWallMillis") for b in backends}, fmt_ms),
         columns("Test JVM CPU time (user + sys)", {b: med(suite[b], "processCpuSeconds") for b in backends}, fmt_s),
-        columns("mongod container CPU time", {b: (med(ures[b], "mongoContainerCpuMicros") or 0) / 1e6 if med(ures[b], "mongoContainerCpuMicros") else None for b in backends}, fmt_s),
-        columns("Test JVM peak RSS", {b: med(ures[b], "processPeakRssBytes") for b in backends}, fmt_mb),
+        columns("mongod container CPU time", {b: micros(ures[b], "mongoContainerCpuMicros") for b in backends}, fmt_s),
+        columns("Test JVM peak RSS", {b: med(suite[b], "processPeakRssBytes") for b in backends}, fmt_mb),
         columns("Test JVM heap peak", {b: med(ures[b], "heapPeakBytes") for b in backends}, fmt_mb),
         columns("Test JVM heap after final GC", {b: med(ures[b], "heapUsedAfterGcBytes") for b in backends}, fmt_mb),
         columns("mongod container memory peak", {b: med(ures[b], "mongoContainerMemoryPeakBytes") for b in backends}, fmt_mb),
         columns("Ryuk sidecar container memory", {b: med(ures[b], "ryukContainerMemoryBytes") for b in backends}, fmt_mb),
     ]
     totals = {
-        b: add(med(ures[b], "processPeakRssBytes"), med(ures[b], "mongoContainerMemoryPeakBytes") or 0, med(ures[b], "ryukContainerMemoryBytes") or 0)
+        b: add(med(suite[b], "processPeakRssBytes"), med(ures[b], "mongoContainerMemoryPeakBytes") or 0, med(ures[b], "ryukContainerMemoryBytes") or 0)
         for b in backends
     }
     rows.append(columns("**Total peak memory (JVM + containers)**", totals, fmt_mb))
@@ -409,12 +418,13 @@ def render(report: dict) -> str:
         rows = [
             columns(f"All {forks} JVMs finished", {b: med(par[b], "allForksWallMillis") for b in backends}, fmt_ms),
             columns("Test JVM CPU time, summed", {b: med(par[b], "sumProcessCpuSeconds") for b in backends}, fmt_s),
-            columns("Test JVM peak RSS, summed", {b: med(pres[b], "sumProcessPeakRssBytes") for b in backends}, fmt_mb),
+            columns("mongod container CPU time, summed", {b: micros(pres[b], "sumMongoContainerCpuMicros") for b in backends}, fmt_s),
+            columns("Test JVM peak RSS, summed", {b: med(par[b], "sumProcessPeakRssBytes") for b in backends}, fmt_mb),
             columns("mongod container memory peak, summed", {b: med(pres[b], "sumMongoContainerMemoryPeakBytes") for b in backends}, fmt_mb),
             columns("Ryuk sidecar memory, summed", {b: med(pres[b], "sumRyukContainerMemoryBytes") for b in backends}, fmt_mb),
         ]
         totals = {
-            b: add(med(pres[b], "sumProcessPeakRssBytes"), med(pres[b], "sumMongoContainerMemoryPeakBytes") or 0, med(pres[b], "sumRyukContainerMemoryBytes") or 0)
+            b: add(med(par[b], "sumProcessPeakRssBytes"), med(pres[b], "sumMongoContainerMemoryPeakBytes") or 0, med(pres[b], "sumRyukContainerMemoryBytes") or 0)
             for b in backends
         }
         rows.append(columns("**Total peak memory (JVMs + containers)**", totals, fmt_mb))
@@ -464,7 +474,7 @@ def render(report: dict) -> str:
 
     disk = report["disk"]
     lines += ["## What has to be on the machine", "", "| | Size |", "| --- | ---: |"]
-    lines.append(f"| jongodb jar + its only runtime dependency (`org.mongodb:bson`) | {disk['jongodbJarBytes'] / 1024:.0f} KB + {disk['bsonJarBytes'] / 1024:.0f} KB |")
+    lines.append(f"| jongodb jar + its only runtime dependency (`org.mongodb:bson`) | {disk['jongodbJarBytes'] / 1024:.0f} KiB + {disk['bsonJarBytes'] / 1024:.0f} KiB |")
     if disk.get("mongoImageBytes"):
         on_disk = f", {disk['mongoImageDiskUsage']} unpacked" if disk.get("mongoImageDiskUsage") else ""
         lines.append(f"| `{cfg['image']}` image | {fmt_mb(disk['mongoImageBytes'])}{on_disk} |")
