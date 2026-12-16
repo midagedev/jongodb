@@ -48,6 +48,17 @@ public final class InMemoryEngineStore implements EngineStore {
         return collections.get(namespace);
     }
 
+    @Override
+    public boolean createCollection(
+            final String database, final String collection, final CollectionStore.ValidationOptions validation) {
+        final Namespace namespace = Namespace.of(database, collection);
+        if (collections.containsKey(namespace)) {
+            return false;
+        }
+        final InMemoryCollectionStore created = new InMemoryCollectionStore(clock, validation);
+        return collections.putIfAbsent(namespace, attach(namespace, created)) == null;
+    }
+
     private InMemoryCollectionStore attach(final Namespace namespace, final InMemoryCollectionStore store) {
         if (changeLog != null) {
             store.attachChangeLog(namespace, changeLog);
@@ -143,7 +154,8 @@ public final class InMemoryEngineStore implements EngineStore {
         for (final Namespace namespace : List.copyOf(collections.keySet())) {
             if (!target.containsKey(namespace)) {
                 final InMemoryCollectionStore dropped = collections.get(namespace);
-                dropped.replaceState(new InMemoryCollectionStore.CollectionState(List.of(), dropped.listIndexes()));
+                dropped.replaceState(new InMemoryCollectionStore.CollectionState(
+                        List.of(), dropped.listIndexes(), dropped.validationOptions()));
                 collections.remove(namespace);
             }
         }

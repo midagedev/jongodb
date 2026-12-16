@@ -8,7 +8,9 @@ import org.bson.BsonDouble;
 import org.bson.BsonInt32;
 import org.bson.BsonString;
 import org.bson.BsonValue;
+import org.jongodb.engine.DocumentValidationException;
 import org.jongodb.engine.DuplicateKeyException;
+import org.jongodb.engine.UnsupportedFeatureException;
 
 public final class InsertCommandHandler implements CommandHandler {
     private final CommandStore store;
@@ -38,6 +40,11 @@ public final class InsertCommandHandler implements CommandHandler {
             return optionError;
         }
 
+        optionError = CrudCommandOptionValidator.validateBypassDocumentValidation(command, "insert");
+        if (optionError != null) {
+            return optionError;
+        }
+
         final BsonValue documentsValue = command.get("documents");
         if (documentsValue == null || !documentsValue.isArray()) {
             return CommandErrors.typeMismatch("documents must be an array");
@@ -58,17 +65,21 @@ public final class InsertCommandHandler implements CommandHandler {
         }
 
         final boolean ordered = !command.containsKey("ordered") || command.getBoolean("ordered").getValue();
+        final CommandStore target = CrudCommandOptionValidator.writeStore(store, command);
         try {
-            final int insertedCount = store.insert(database, collection, List.copyOf(documents));
+            final int insertedCount = target.insert(database, collection, List.copyOf(documents));
             return new BsonDocument()
                     .append("n", new BsonInt32(insertedCount))
                     .append("ok", new BsonDouble(1.0));
-        } catch (final DuplicateKeyException ignored) {
-            return insertOneByOne(database, collection, documents, ordered);
+        } catch (final DuplicateKeyException | DocumentValidationException ignored) {
+            return insertOneByOne(target, database, collection, documents, ordered);
+        } catch (final UnsupportedFeatureException exception) {
+            return CommandExceptionMapper.fromIllegalArgument(exception);
         }
     }
 
-    private BsonDocument insertOneByOne(
+    private static BsonDocument insertOneByOne(
+            final CommandStore target,
             final String database,
             final String collection,
             final List<BsonDocument> documents,
@@ -77,13 +88,18 @@ public final class InsertCommandHandler implements CommandHandler {
         final BsonArray writeErrors = new BsonArray();
         for (int index = 0; index < documents.size(); index++) {
             try {
-                insertedCount += store.insert(database, collection, List.of(documents.get(index)));
+                insertedCount += target.insert(database, collection, List.of(documents.get(index)));
             } catch (final DuplicateKeyException exception) {
                 writeErrors.add(new BsonDocument()
                         .append("index", new BsonInt32(index))
                         .append("code", new BsonInt32(11000))
                         .append("codeName", new BsonString("DuplicateKey"))
                         .append("errmsg", new BsonString(exception.getMessage())));
+                if (ordered) {
+                    break;
+                }
+            } catch (final DocumentValidationException exception) {
+                writeErrors.add(CommandErrors.documentValidationWriteError(index, exception));
                 if (ordered) {
                     break;
                 }

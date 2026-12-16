@@ -161,7 +161,7 @@ class AdminCommandsE2ETest {
     }
 
     @Test
-    void collModChangesTtlBehaviourAndIgnoresValidator() {
+    void collModChangesTtlBehaviourAlongsideValidator() {
         final MutableClock clock = new MutableClock();
         dispatcher = new CommandDispatcher(new EngineBackedCommandStore(new InMemoryEngineStore(clock)));
         assertOk(run("{\"createIndexes\":\"c\",\"$db\":\"app\",\"indexes\":[{\"key\":{\"at\":1},\"name\":\"at_1\",\"expireAfterSeconds\":100}]}"));

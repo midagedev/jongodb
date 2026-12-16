@@ -9,6 +9,7 @@ import org.bson.BsonInt32;
 import org.bson.BsonNull;
 import org.bson.BsonValue;
 import org.jongodb.engine.CollationSupport;
+import org.jongodb.engine.DocumentValidationException;
 import org.jongodb.engine.DuplicateKeyException;
 import org.jongodb.engine.Projection;
 
@@ -27,6 +28,10 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
             return CommandErrors.typeMismatch("findAndModify must be a string");
         }
         BsonDocument optionError = CrudCommandOptionValidator.validateCollation(command, "collation");
+        if (optionError != null) {
+            return optionError;
+        }
+        optionError = CrudCommandOptionValidator.validateBypassDocumentValidation(command, "findAndModify");
         if (optionError != null) {
             return optionError;
         }
@@ -125,7 +130,7 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
         }
 
         try {
-            final CommandStore.FindAndModifyOutcome outcome = store.findAndModify(
+            final CommandStore.FindAndModifyOutcome outcome = CrudCommandOptionValidator.writeStore(store, command).findAndModify(
                     database,
                     collection,
                     new CommandStore.FindAndModifyRequest(
@@ -152,6 +157,8 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
             return CommandErrors.duplicateKey(exception.getMessage());
         } catch (final Projection.Failure failure) {
             return FindCommandHandler.projectionError(failure);
+        } catch (final DocumentValidationException exception) {
+            return CommandErrors.documentValidationFailure("Plan executor error during findAndModify", exception);
         } catch (final IllegalArgumentException exception) {
             return CommandExceptionMapper.fromIllegalArgument(exception);
         }

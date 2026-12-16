@@ -14,7 +14,8 @@ import org.bson.BsonValue;
  * Validates transaction command fields and resolves transaction command intent.
  */
 public final class TransactionCommandValidator {
-    private static final int CODE_INVALID_ARGUMENT = 14;
+    private static final int CODE_BAD_VALUE = 2;
+    private static final int CODE_TYPE_MISMATCH = 14;
     private static final int CODE_NO_SUCH_TRANSACTION = 251;
     private static final String LABEL_TRANSIENT_TRANSACTION_ERROR = "TransientTransactionError";
     private static final String LABEL_UNKNOWN_TRANSACTION_COMMIT_RESULT = "UnknownTransactionCommitResult";
@@ -69,12 +70,12 @@ public final class TransactionCommandValidator {
         if (parsedFields.startTransaction()) {
             if (sessionPool.hasActiveTransaction(parsedFields.sessionId())) {
                 return ValidationResult.error(
-                        error("transaction already in progress for this session", CODE_INVALID_ARGUMENT, "BadValue"));
+                        error("transaction already in progress for this session", CODE_BAD_VALUE, "BadValue"));
             }
             if (sessionPool.isTxnNumberReused(parsedFields.sessionId(), parsedFields.txnNumber())) {
                 return ValidationResult.error(error(
                         "txnNumber must be strictly increasing for each session",
-                        CODE_INVALID_ARGUMENT,
+                        CODE_BAD_VALUE,
                         "BadValue"));
             }
             return ValidationResult.transactional(
@@ -109,7 +110,7 @@ public final class TransactionCommandValidator {
             final String commandName, final BsonDocument command, final boolean commitOrAbort) {
         final BsonValue lsidValue = command.get("lsid");
         if (lsidValue == null || !lsidValue.isDocument()) {
-            return ParsedFields.error(error("lsid must be a document", CODE_INVALID_ARGUMENT, "TypeMismatch"));
+            return ParsedFields.error(error("lsid must be a document", CODE_TYPE_MISMATCH, "TypeMismatch"));
         }
         final String sessionId = lsidValue.asDocument().toJson();
 
@@ -120,10 +121,10 @@ public final class TransactionCommandValidator {
 
         final BsonValue autocommitValue = command.get("autocommit");
         if (autocommitValue == null || !autocommitValue.isBoolean()) {
-            return ParsedFields.error(error("autocommit must be a boolean", CODE_INVALID_ARGUMENT, "TypeMismatch"));
+            return ParsedFields.error(error("autocommit must be a boolean", CODE_TYPE_MISMATCH, "TypeMismatch"));
         }
         if (autocommitValue.asBoolean().getValue()) {
-            return ParsedFields.error(error("autocommit must be false", CODE_INVALID_ARGUMENT, "BadValue"));
+            return ParsedFields.error(error("autocommit must be false", CODE_BAD_VALUE, "BadValue"));
         }
 
         final BsonValue startTransactionValue = command.get("startTransaction");
@@ -131,15 +132,15 @@ public final class TransactionCommandValidator {
         if (startTransactionValue != null) {
             if (commitOrAbort) {
                 return ParsedFields.error(error(
-                        "startTransaction is not allowed for " + commandName, CODE_INVALID_ARGUMENT, "BadValue"));
+                        "startTransaction is not allowed for " + commandName, CODE_BAD_VALUE, "BadValue"));
             }
             if (!startTransactionValue.isBoolean()) {
                 return ParsedFields.error(
-                        error("startTransaction must be a boolean", CODE_INVALID_ARGUMENT, "TypeMismatch"));
+                        error("startTransaction must be a boolean", CODE_TYPE_MISMATCH, "TypeMismatch"));
             }
             if (!startTransactionValue.asBoolean().getValue()) {
                 return ParsedFields.error(
-                        error("startTransaction must be true when provided", CODE_INVALID_ARGUMENT, "BadValue"));
+                        error("startTransaction must be true when provided", CODE_BAD_VALUE, "BadValue"));
             }
             startTransaction = true;
         }
@@ -175,21 +176,21 @@ public final class TransactionCommandValidator {
             return null;
         }
         if (!readConcernValue.isDocument()) {
-            return error("readConcern must be a document", CODE_INVALID_ARGUMENT, "TypeMismatch");
+            return error("readConcern must be a document", CODE_TYPE_MISMATCH, "TypeMismatch");
         }
         if (commitOrAbort) {
-            return error("readConcern is not allowed for " + commandName, CODE_INVALID_ARGUMENT, "BadValue");
+            return error("readConcern is not allowed for " + commandName, CODE_BAD_VALUE, "BadValue");
         }
         if (!startTransaction) {
             return error(
                     "readConcern is only allowed when startTransaction is true",
-                    CODE_INVALID_ARGUMENT,
+                    CODE_BAD_VALUE,
                     "BadValue");
         }
 
         final BsonValue levelValue = readConcernValue.asDocument().get("level");
         if (levelValue != null && !levelValue.isString()) {
-            return error("readConcern.level must be a string", CODE_INVALID_ARGUMENT, "TypeMismatch");
+            return error("readConcern.level must be a string", CODE_TYPE_MISMATCH, "TypeMismatch");
         }
         return null;
     }
@@ -200,10 +201,10 @@ public final class TransactionCommandValidator {
             return null;
         }
         if (!commitOrAbort) {
-            return error("writeConcern is not allowed in a transaction", CODE_INVALID_ARGUMENT, "BadValue");
+            return error("writeConcern is not allowed in a transaction", CODE_BAD_VALUE, "BadValue");
         }
         if (!writeConcernValue.isDocument()) {
-            return error("writeConcern must be a document", CODE_INVALID_ARGUMENT, "TypeMismatch");
+            return error("writeConcern must be a document", CODE_TYPE_MISMATCH, "TypeMismatch");
         }
 
         final BsonDocument writeConcern = writeConcernValue.asDocument();
@@ -212,27 +213,27 @@ public final class TransactionCommandValidator {
             if (!wValue.isString()) {
                 final Long parsedW = readIntegralLong(wValue);
                 if (parsedW == null) {
-                    return error("writeConcern.w must be a string or integer", CODE_INVALID_ARGUMENT, "TypeMismatch");
+                    return error("writeConcern.w must be a string or integer", CODE_TYPE_MISMATCH, "TypeMismatch");
                 }
                 if (parsedW < 0) {
-                    return error("writeConcern.w must be non-negative when numeric", CODE_INVALID_ARGUMENT, "BadValue");
+                    return error("writeConcern.w must be non-negative when numeric", CODE_BAD_VALUE, "BadValue");
                 }
             }
         }
 
         final BsonValue jValue = writeConcern.get("j");
         if (jValue != null && !jValue.isBoolean()) {
-            return error("writeConcern.j must be a boolean", CODE_INVALID_ARGUMENT, "TypeMismatch");
+            return error("writeConcern.j must be a boolean", CODE_TYPE_MISMATCH, "TypeMismatch");
         }
 
         final BsonValue wtimeoutValue = writeConcern.get("wtimeout");
         if (wtimeoutValue != null) {
             final Long parsedWtimeout = readIntegralLong(wtimeoutValue);
             if (parsedWtimeout == null) {
-                return error("writeConcern.wtimeout must be an integer", CODE_INVALID_ARGUMENT, "TypeMismatch");
+                return error("writeConcern.wtimeout must be an integer", CODE_TYPE_MISMATCH, "TypeMismatch");
             }
             if (parsedWtimeout < 0) {
-                return error("writeConcern.wtimeout must be non-negative", CODE_INVALID_ARGUMENT, "BadValue");
+                return error("writeConcern.wtimeout must be non-negative", CODE_BAD_VALUE, "BadValue");
             }
         }
         return null;
@@ -245,7 +246,7 @@ public final class TransactionCommandValidator {
         if (readPreferenceValue != null && dollarReadPreferenceValue != null) {
             return error(
                     "readPreference and $readPreference cannot both be specified",
-                    CODE_INVALID_ARGUMENT,
+                    CODE_BAD_VALUE,
                     "BadValue");
         }
 
@@ -255,37 +256,37 @@ public final class TransactionCommandValidator {
             return null;
         }
         if (commitOrAbort) {
-            return error("readPreference is not allowed for " + commandName, CODE_INVALID_ARGUMENT, "BadValue");
+            return error("readPreference is not allowed for " + commandName, CODE_BAD_VALUE, "BadValue");
         }
         if (!effectiveReadPreference.isDocument()) {
-            return error("readPreference must be a document", CODE_INVALID_ARGUMENT, "TypeMismatch");
+            return error("readPreference must be a document", CODE_TYPE_MISMATCH, "TypeMismatch");
         }
 
         final BsonValue modeValue = effectiveReadPreference.asDocument().get("mode");
         if (modeValue == null || !modeValue.isString()) {
-            return error("readPreference.mode must be a string", CODE_INVALID_ARGUMENT, "TypeMismatch");
+            return error("readPreference.mode must be a string", CODE_TYPE_MISMATCH, "TypeMismatch");
         }
         if (!"primary".equals(modeValue.asString().getValue())) {
-            return error("readPreference in a transaction must be primary", CODE_INVALID_ARGUMENT, "BadValue");
+            return error("readPreference in a transaction must be primary", CODE_BAD_VALUE, "BadValue");
         }
         return null;
     }
 
     private static ParsedTxnNumber parseTxnNumber(final BsonValue txnNumberValue) {
         if (txnNumberValue == null) {
-            return ParsedTxnNumber.error(error("txnNumber must be an integer", CODE_INVALID_ARGUMENT, "TypeMismatch"));
+            return ParsedTxnNumber.error(error("txnNumber must be an integer", CODE_TYPE_MISMATCH, "TypeMismatch"));
         }
         if (!isNumericType(txnNumberValue)) {
-            return ParsedTxnNumber.error(error("txnNumber must be an integer", CODE_INVALID_ARGUMENT, "TypeMismatch"));
+            return ParsedTxnNumber.error(error("txnNumber must be an integer", CODE_TYPE_MISMATCH, "TypeMismatch"));
         }
 
         final Long parsedValue = readIntegralLong(txnNumberValue);
         if (parsedValue == null) {
-            return ParsedTxnNumber.error(error("txnNumber must be an integer", CODE_INVALID_ARGUMENT, "TypeMismatch"));
+            return ParsedTxnNumber.error(error("txnNumber must be an integer", CODE_TYPE_MISMATCH, "TypeMismatch"));
         }
         if (parsedValue < 0) {
             return ParsedTxnNumber.error(
-                    error("txnNumber must be a non-negative integer", CODE_INVALID_ARGUMENT, "BadValue"));
+                    error("txnNumber must be a non-negative integer", CODE_BAD_VALUE, "BadValue"));
         }
         return new ParsedTxnNumber(parsedValue, null);
     }

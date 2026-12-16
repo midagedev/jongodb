@@ -17,12 +17,14 @@ public final class BulkWriteCommandHandler implements CommandHandler {
     private static final Set<String> SUPPORTED_OPERATIONS =
             Set.of("insertone", "updateone", "updatemany", "deleteone", "deletemany", "replaceone");
 
+    private final CommandStore store;
     private final InsertCommandHandler insertCommandHandler;
     private final UpdateCommandHandler updateCommandHandler;
     private final DeleteCommandHandler deleteCommandHandler;
     private final ReplaceOneCommandHandler replaceOneCommandHandler;
 
     public BulkWriteCommandHandler(final CommandStore store) {
+        this.store = store;
         this.insertCommandHandler = new InsertCommandHandler(store);
         this.updateCommandHandler = new UpdateCommandHandler(store);
         this.deleteCommandHandler = new DeleteCommandHandler(store);
@@ -50,6 +52,11 @@ public final class BulkWriteCommandHandler implements CommandHandler {
             return optionError;
         }
 
+        optionError = CrudCommandOptionValidator.validateBypassDocumentValidation(command, "bulkWrite");
+        if (optionError != null) {
+            return optionError;
+        }
+
         final boolean ordered = !command.containsKey("ordered")
                 || command.getBoolean("ordered").getValue();
         if (!ordered) {
@@ -69,8 +76,10 @@ public final class BulkWriteCommandHandler implements CommandHandler {
         final BsonArray upserted = new BsonArray();
         final BsonArray writeErrors = new BsonArray();
 
+        final BulkWriteCommandHandler executor =
+                new BulkWriteCommandHandler(CrudCommandOptionValidator.writeStore(store, command));
         for (final OperationEntry operation : parsedOperations.operations()) {
-            final BsonDocument response = executeOperation(operation, database, collection);
+            final BsonDocument response = executor.executeOperation(operation, database, collection);
             if (!isSuccessful(response)) {
                 writeErrors.add(writeError(operation.index(), response));
                 break;
@@ -322,6 +331,9 @@ public final class BulkWriteCommandHandler implements CommandHandler {
         final BsonValue message = source.get("errmsg");
         if (message != null && message.isString()) {
             writeError.append("errmsg", message.asString());
+        }
+        if (source.containsKey("errInfo")) {
+            writeError.append("errInfo", source.get("errInfo"));
         }
         return writeError;
     }

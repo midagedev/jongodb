@@ -25,7 +25,7 @@ Certification context:
 | `killCursors` | Supported | Cursor cancellation |
 | `createIndexes` | Partial | Key metadata accepted; an identical spec is a no-op, a conflicting spec fails with `IndexOptionsConflict` (85) or `IndexKeySpecsConflict` (86); runtime semantics partial |
 | `listIndexes` | Partial | Metadata round-trip |
-| `listCollections` | Partial | Cursor-shaped collection metadata subset for fixture discovery |
+| `listCollections` | Partial | Cursor-shaped collection metadata subset for fixture discovery; `options` reports the validation options |
 | `drop` | Partial | Collection cleanup subset with deterministic `NamespaceNotFound` error |
 | `dropDatabase` | Partial | Database-scoped cleanup subset |
 | `update` | Partial | Supports the operator set listed under Update Semantics (including array operators `$push`/`$pull`/`$pullAll`/`$pop`); aggregation-pipeline updates support MongoDB's update-stage allowlist with the expression subset below |
@@ -41,10 +41,10 @@ Certification context:
 | `findOneAndReplace` | Partial | Rewrites to `findAndModify`; replacement updates only; supports projection include/exclude subset (including `_id` override) |
 | `commitTransaction`, `abortTransaction` | Supported | Session/txn envelope supported |
 | `listDatabases` | Partial | `databases`/`totalSize`/`nameOnly`; `filter` is top-level equality only; `sizeOnDisk` is the logical BSON size (no disk); admin/local/config are not synthesized |
-| `create` | Partial | Explicit creation, `NamespaceExists` (48) on duplicates. Ignored options: `validator`, `validationLevel`, `validationAction`, `storageEngine`, `indexOptionDefaults`, `autoIndexId`, `changeStreamPreAndPostImages`, `recordPreImages`. Rejected (`NotImplemented`): `capped`/`size`/`max`, `timeseries`, `clusteredIndex`, `viewOn`/`pipeline`, `collation`, `encryptedFields`, `expireAfterSeconds` |
+| `create` | Partial | Explicit creation, `NamespaceExists` (48) on duplicates. `validator`, `validationLevel`, and `validationAction` are stored and enforced (see Document Validation). Ignored options: `storageEngine`, `indexOptionDefaults`, `autoIndexId`, `changeStreamPreAndPostImages`, `recordPreImages`. Rejected (`NotImplemented`): `capped`/`size`/`max`, `timeseries`, `clusteredIndex`, `viewOn`/`pipeline`, `collation`, `encryptedFields`, `expireAfterSeconds` |
 | `dropIndexes` | Supported | `index` as name, `"*"`, name array, or key document; `_id_` rejected (`InvalidOptions`); unknown index `IndexNotFound` (27) |
 | `renameCollection` | Partial | `dropTarget` and cross-database moves; `NamespaceExists`/`NamespaceNotFound`; open change streams do not see the rename |
-| `collMod` | Partial | `index.{name\|keyPattern}.expireAfterSeconds` changes TTL behaviour immediately (integer or `"off"`; index must already be TTL). `index.hidden`, `validator`, `validationLevel`, `validationAction`, `changeStreamPreAndPostImages`, `recordPreImages` are accepted and ignored; every other option is rejected (`NotImplemented`) |
+| `collMod` | Partial | `index.{name\|keyPattern}.expireAfterSeconds` changes TTL behaviour immediately (integer or `"off"`; index must already be TTL). `validator`, `validationLevel`, and `validationAction` change document validation. `index.hidden`, `changeStreamPreAndPostImages`, `recordPreImages` are accepted and ignored; every other option is rejected (`NotImplemented`) |
 | `dbStats`, `collStats`, `$collStats` | Partial | Counts exact; sizes derive from the BSON size of live documents, `storageSize` mirrors `size`, index sizes are 0. `$collStats` supports `count`/`storageStats` as the only stage |
 | `serverStatus`, `hostInfo`, `connectionStatus` | Partial | `serverStatus`: host/version/process/pid/uptime/localTime/`connections` (fixed `current: 1`); `connectionStatus`: empty `authInfo` |
 | `explain` | Partial | `find`/`aggregate`/`count`/`distinct`/`update`/`delete`/`findAndModify`, any verbosity. Plans are always `COLLSCAN` (indexes are never scanned); `executionStats` runs read commands for `nReturned`/`totalDocsExamined`; write commands (and `$out`/`$merge`) are not executed and only report `nWouldModify`/`nWouldDelete` |
@@ -57,14 +57,14 @@ Certification context:
 Implemented operators:
 - Equality/comparison: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`
 - Set/membership: `$in`, `$nin`
-- Existence/type: `$exists`, `$type`
+- Existence/type: `$exists`, `$type` (alias, code, or an array of them)
 - Array: `$size`, `$elemMatch`, `$all`
 - Numeric and bitwise: `$mod`, `$bitsAllSet`, `$bitsAnySet`, `$bitsAllClear`, `$bitsAnyClear`
 - Regex: `$regex` + `$options`, pattern literals
 - Logical: `$and`, `$or`, `$nor`, field-level `$not`
 - Expression: top-level `$expr` with the aggregation expression set
 - Annotation: top-level `$comment` (ignored)
-- Schema: `$jsonSchema` with `required`, `properties`, `bsonType`, `enum`, `minimum`/`maximum`, `additionalProperties`
+- Schema: `$jsonSchema` with every keyword the server accepts except `encrypt` and `encryptMetadata`; unknown keywords fail with the server's codes
 
 A filter is checked before any document is read: an unknown operator or a malformed operand fails with `BadValue` even on an empty or missing collection. Known operators that are not implemented (`$where`, `$text`, `$near`, `$nearSphere`, `$geoWithin`, `$geoIntersects`) fail with `NotImplemented`.
 
@@ -77,6 +77,17 @@ Equality, `$in`/`$nin`, array membership, and `$elemMatch` compare int/long/doub
 
 Not implemented:
 - advanced collation features beyond `locale`/`strength`/`caseLevel`
+
+## Document Validation
+
+- `create` and `collMod` accept `validator`, `validationLevel` (`strict`, `moderate`, `off`), and `validationAction` (`error`, `warn`). `collMod` keeps the options it is not given; `validator: {}` removes the validator.
+- Checked writes: `insert`, `update` (operators, replacement, pipeline, upsert), `findAndModify` and its aliases, `bulkWrite`, `$out`, and `$merge`, inside transactions too. `bypassDocumentValidation: true` skips the check.
+- A rejected `insert`, `update`, or `bulkWrite` statement reports code 121 in `writeErrors`; `findAndModify` and `aggregate` fail with `DocumentValidationFailure` (121). A multi-document update keeps the documents updated before the rejected one.
+- `errInfo` has `failingDocumentId` and `details` with `operatorName`; for `$jsonSchema` the failing keywords and properties are listed, without the server's `reason`, `consideredValue`, and `description`.
+- `validationAction: "warn"` lets the write through and logs nothing.
+- A validator is checked when it is set. What the query matcher cannot evaluate is rejected as `NotImplemented` (238), not ignored: geo operators, POSIX classes in regular expressions, and unsupported aggregation expressions in `$expr`.
+- The validator is kept by `renameCollection`, snapshots, and `mongodump`-layout export/import.
+- When `collMod` changes a validator while a transaction is open, the commit fails with `WriteConflict` (112) if a document the transaction wrote no longer passes. A rejected write does not abort the transaction as it does on the server.
 
 ## Aggregation Stages
 

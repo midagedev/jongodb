@@ -126,6 +126,7 @@ public final class FindOneAndUpdateCommandHandler implements CommandHandler {
 
         CommandCanonicalizer.appendIfPresent(command, translatedFindAndModify, "hint");
         CommandCanonicalizer.appendIfPresent(command, translatedFindAndModify, "collation");
+        CommandCanonicalizer.appendIfPresent(command, translatedFindAndModify, "bypassDocumentValidation");
         if (!parsedArrayFilters.parsed().isEmpty()) {
             translatedFindAndModify.append("arrayFilters", parsedArrayFilters.parsed().toBsonArray());
         }

@@ -9,6 +9,7 @@ import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.BsonValue;
 import org.jongodb.engine.CollationSupport;
+import org.jongodb.engine.DocumentValidationException;
 
 public final class AggregateCommandHandler implements CommandHandler {
     private static final java.util.Set<String> DATABASE_STAGES =
@@ -53,6 +54,10 @@ public final class AggregateCommandHandler implements CommandHandler {
             return optionError;
         }
         optionError = CrudCommandOptionValidator.validateCollation(command, "collation");
+        if (optionError != null) {
+            return optionError;
+        }
+        optionError = CrudCommandOptionValidator.validateBypassDocumentValidation(command, "aggregate");
         if (optionError != null) {
             return optionError;
         }
@@ -101,7 +106,10 @@ public final class AggregateCommandHandler implements CommandHandler {
             }
             aggregatedDocuments = !pipeline.isEmpty() && pipeline.get(0).containsKey("$collStats")
                     ? collStatsDocuments(database, collection, pipeline.get(0).get("$collStats"))
-                    : store.aggregate(database, collection, List.copyOf(pipeline), collation);
+                    : CrudCommandOptionValidator.writeStore(store, command)
+                            .aggregate(database, collection, List.copyOf(pipeline), collation);
+        } catch (final DocumentValidationException exception) {
+            return CommandErrors.documentValidationFailure("PlanExecutor error during aggregation", exception);
         } catch (final IllegalArgumentException exception) {
             return CommandExceptionMapper.fromIllegalArgument(exception);
         }

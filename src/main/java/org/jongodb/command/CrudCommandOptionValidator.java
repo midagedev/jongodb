@@ -76,6 +76,25 @@ final class CrudCommandOptionValidator {
         return null;
     }
 
+    static BsonDocument validateBypassDocumentValidation(final BsonDocument command, final String commandName) {
+        final BsonValue value = command.get("bypassDocumentValidation");
+        if (value == null || value.isNull() || value.isBoolean() || value.isNumber()) {
+            return null;
+        }
+        return CommandErrors.wrongFieldType(
+                commandName + ".bypassDocumentValidation", value, "types '[bool, long, int, decimal, double']");
+    }
+
+    /** The store a write command must use, given its {@code bypassDocumentValidation} option. */
+    static CommandStore writeStore(final CommandStore store, final BsonDocument command) {
+        final BsonValue value = command.get("bypassDocumentValidation");
+        final boolean bypass = value != null
+                && (value.isBoolean()
+                        ? value.asBoolean().getValue()
+                        : value.isNumber() && value.asNumber().doubleValue() != 0);
+        return bypass ? store.withoutDocumentValidation() : store;
+    }
+
     static BsonDocument validateHint(final BsonDocument command, final String fieldName) {
         final BsonValue hintValue = command.get(fieldName);
         if (hintValue == null) {

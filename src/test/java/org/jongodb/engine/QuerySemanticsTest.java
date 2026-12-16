@@ -92,9 +92,7 @@ class QuerySemanticsTest {
 
         assertThrows(
                 IllegalArgumentException.class,
-                () -> QueryMatcher.matches(
-                        scores,
-                        new Document(
+                () -> QueryMatcher.validate(new Document(
                                 "scores",
                                 new Document(
                                         "$elemMatch",

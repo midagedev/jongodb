@@ -487,7 +487,7 @@ class AggregateCommandE2ETest {
     }
 
     private static void assertCommandError(final BsonDocument response, final String codeName) {
-        assertCommandError(response, 14, codeName);
+        assertCommandError(response, "BadValue".equals(codeName) ? 2 : 14, codeName);
     }
 
     private static void assertCommandError(final BsonDocument response, final int code, final String codeName) {

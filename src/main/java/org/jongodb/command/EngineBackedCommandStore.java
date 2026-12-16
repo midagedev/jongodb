@@ -2,9 +2,7 @@ package org.jongodb.command;
 
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import org.bson.BsonBoolean;
 import org.bson.BsonDateTime;
@@ -47,15 +45,24 @@ public final class EngineBackedCommandStore implements CommandStore {
 
     private final EngineStore engineStore;
     private final InMemoryEngineStore transactionBaselineSnapshot;
+    private final boolean bypassDocumentValidation;
 
     public EngineBackedCommandStore(final EngineStore engineStore) {
-        this(engineStore, null);
+        this(engineStore, null, false);
     }
 
     private EngineBackedCommandStore(
-            final EngineStore engineStore, final InMemoryEngineStore transactionBaselineSnapshot) {
+            final EngineStore engineStore,
+            final InMemoryEngineStore transactionBaselineSnapshot,
+            final boolean bypassDocumentValidation) {
         this.engineStore = Objects.requireNonNull(engineStore, "engineStore");
         this.transactionBaselineSnapshot = transactionBaselineSnapshot;
+        this.bypassDocumentValidation = bypassDocumentValidation;
+    }
+
+    @Override
+    public CommandStore withoutDocumentValidation() {
+        return new EngineBackedCommandStore(engineStore, transactionBaselineSnapshot, true);
     }
 
     @Override
@@ -122,7 +129,7 @@ public final class EngineBackedCommandStore implements CommandStore {
             converted.add(toDocument(Objects.requireNonNull(document, "documents entries must not be null")));
         }
 
-        collectionStore.insertMany(converted);
+        collectionStore.insertMany(converted, bypassDocumentValidation);
         return converted.size();
     }
 
@@ -131,7 +138,10 @@ public final class EngineBackedCommandStore implements CommandStore {
         final List<String> collectionNames = engineStore.listCollectionNames(database);
         final List<CollectionMetadata> converted = new ArrayList<>(collectionNames.size());
         for (final String collectionName : collectionNames) {
-            converted.add(new CollectionMetadata(collectionName));
+            final CollectionStore store = engineStore.existingCollection(Namespace.of(database, collectionName));
+            converted.add(new CollectionMetadata(
+                    collectionName,
+                    store == null ? ValidationOptions.NONE : toCommandOptions(store.validationOptions())));
         }
         return List.copyOf(converted);
     }
@@ -155,8 +165,28 @@ public final class EngineBackedCommandStore implements CommandStore {
     }
 
     @Override
-    public boolean createCollection(final String database, final String collection) {
-        return engineStore.createCollection(database, collection);
+    public boolean createCollection(
+            final String database, final String collection, final ValidationOptions validation) {
+        return engineStore.createCollection(database, collection, toEngineOptions(validation));
+    }
+
+    @Override
+    public void modifyValidation(final String database, final String collection, final ValidationOptions changes) {
+        engineStore.collection(database, collection).modifyValidation(toEngineOptions(changes));
+    }
+
+    private static CollectionStore.ValidationOptions toEngineOptions(final ValidationOptions options) {
+        return new CollectionStore.ValidationOptions(
+                options.validator() == null ? null : toDocument(options.validator()),
+                options.validationLevel(),
+                options.validationAction());
+    }
+
+    private static ValidationOptions toCommandOptions(final CollectionStore.ValidationOptions options) {
+        return new ValidationOptions(
+                options.validator() == null ? null : toBsonDocument(options.validator()),
+                options.validationLevel(),
+                options.validationAction());
     }
 
     @Override
@@ -234,7 +264,11 @@ public final class EngineBackedCommandStore implements CommandStore {
                 collation);
         if (writeStagePlan.outputCollection() != null) {
             final CollectionStore outputCollection = engineStore.collection(database, writeStagePlan.outputCollection());
-            persistTerminalWrite(outputCollection, aggregatedDocuments, writeStagePlan.mode());
+            if (writeStagePlan.mode() == TerminalWriteMode.MERGE) {
+                outputCollection.mergeById(aggregatedDocuments, bypassDocumentValidation);
+            } else {
+                outputCollection.replaceAll(aggregatedDocuments, bypassDocumentValidation);
+            }
             return List.of();
         }
         final List<BsonDocument> converted = new ArrayList<>(aggregatedDocuments.size());
@@ -351,11 +385,20 @@ public final class EngineBackedCommandStore implements CommandStore {
                     pipeline.add(toDocument(stageValue.asDocument()));
                 }
                 result = collectionStore.updatePipeline(
-                        query, List.copyOf(pipeline), updateRequest.multi(), updateRequest.upsert());
+                        query,
+                        List.copyOf(pipeline),
+                        updateRequest.multi(),
+                        updateRequest.upsert(),
+                        bypassDocumentValidation);
             } else {
                 final Document update = toDocument(Objects.requireNonNull(updateRequest.update(), "update"));
                 result = collectionStore.update(
-                        query, update, updateRequest.multi(), updateRequest.upsert(), List.copyOf(arrayFilters));
+                        query,
+                        update,
+                        updateRequest.multi(),
+                        updateRequest.upsert(),
+                        List.copyOf(arrayFilters),
+                        bypassDocumentValidation);
             }
             matchedCount += toBoundedInt(result.matchedCount());
             modifiedCount += toBoundedInt(result.modifiedCount());
@@ -437,7 +480,7 @@ public final class EngineBackedCommandStore implements CommandStore {
         });
     }
 
-    private static UpdateManyResult applyStoredUpdate(
+    private UpdateManyResult applyStoredUpdate(
             final InMemoryCollectionStore memory,
             final FindAndModifyRequest request,
             final Document filter,
@@ -447,14 +490,14 @@ public final class EngineBackedCommandStore implements CommandStore {
             for (final BsonValue stageValue : request.updatePipeline()) {
                 pipeline.add(toDocument(stageValue.asDocument()));
             }
-            return memory.updatePipeline(filter, List.copyOf(pipeline), false, upsert);
+            return memory.updatePipeline(filter, List.copyOf(pipeline), false, upsert, bypassDocumentValidation);
         }
         final List<Document> arrayFilters = new ArrayList<>(request.arrayFilters().size());
         for (final BsonDocument arrayFilter : request.arrayFilters()) {
             arrayFilters.add(toDocument(Objects.requireNonNull(arrayFilter, "arrayFilters entries must not be null")));
         }
         final Document update = toDocument(Objects.requireNonNull(request.update(), "update"));
-        return memory.update(filter, update, false, upsert, List.copyOf(arrayFilters));
+        return memory.update(filter, update, false, upsert, List.copyOf(arrayFilters), bypassDocumentValidation);
     }
 
     private static List<BsonDocument> toBsonDocuments(final List<Document> documents) {
@@ -483,7 +526,7 @@ public final class EngineBackedCommandStore implements CommandStore {
         return DOCUMENT_CODEC.decode(new BsonDocumentReader(source), DECODER_CONTEXT);
     }
 
-    private static BsonDocument toBsonDocument(final Document source) {
+    static BsonDocument toBsonDocument(final Document source) {
         if (source.isEmpty()) {
             return new BsonDocument();
         }
@@ -544,73 +587,6 @@ public final class EngineBackedCommandStore implements CommandStore {
             return new Document("_id", document.get("_id"));
         }
         return toDocument(toBsonDocument(document));
-    }
-
-    private static void persistTerminalWrite(
-            final CollectionStore outputCollection,
-            final List<Document> aggregatedDocuments,
-            final TerminalWriteMode mode) {
-        if (mode == TerminalWriteMode.MERGE) {
-            mergeIntoCollectionById(outputCollection, aggregatedDocuments);
-            return;
-        }
-        outputCollection.deleteMany(new Document());
-        if (!aggregatedDocuments.isEmpty()) {
-            outputCollection.insertMany(aggregatedDocuments);
-        }
-    }
-
-    private static void mergeIntoCollectionById(
-            final CollectionStore outputCollection, final List<Document> aggregatedDocuments) {
-        final List<Document> existingDocuments = outputCollection.find(new Document());
-        final List<Document> mergedDocuments = new ArrayList<>(existingDocuments.size() + aggregatedDocuments.size());
-        final Map<Object, Integer> indexById = new HashMap<>();
-
-        for (final Document existingDocument : existingDocuments) {
-            final Document copied = deepCopyDocument(existingDocument);
-            mergedDocuments.add(copied);
-            if (copied.containsKey("_id")) {
-                indexById.putIfAbsent(copied.get("_id"), mergedDocuments.size() - 1);
-            }
-        }
-
-        for (final Document aggregatedDocument : aggregatedDocuments) {
-            final Document copied = deepCopyDocument(aggregatedDocument);
-            final Object id = copied.get("_id");
-            if (id == null) {
-                mergedDocuments.add(copied);
-                continue;
-            }
-
-            final Integer existingIndex = indexById.get(id);
-            if (existingIndex == null) {
-                indexById.put(id, mergedDocuments.size());
-                mergedDocuments.add(copied);
-                continue;
-            }
-
-            final Document merged = deepCopyDocument(mergedDocuments.get(existingIndex));
-            for (final Map.Entry<String, Object> entry : copied.entrySet()) {
-                merged.put(entry.getKey(), deepCopyAny(entry.getValue()));
-            }
-            mergedDocuments.set(existingIndex, merged);
-        }
-
-        outputCollection.deleteMany(new Document());
-        if (!mergedDocuments.isEmpty()) {
-            outputCollection.insertMany(mergedDocuments);
-        }
-    }
-
-    private static Document deepCopyDocument(final Document document) {
-        return toDocument(toBsonDocument(document));
-    }
-
-    private static Object deepCopyAny(final Object value) {
-        if (value == null) {
-            return null;
-        }
-        return toDocument(toBsonDocument(new Document("value", value))).get("value");
     }
 
     private static TerminalWriteStagePlan resolveTerminalWriteStagePlan(final List<Document> pipeline) {
@@ -707,7 +683,7 @@ public final class EngineBackedCommandStore implements CommandStore {
 
         private CopyOnWriteTransactionCommandStore(final InMemoryEngineStore baselineSnapshot) {
             this.baselineSnapshot = Objects.requireNonNull(baselineSnapshot, "baselineSnapshot");
-            this.readDelegate = new EngineBackedCommandStore(baselineSnapshot, baselineSnapshot);
+            this.readDelegate = new EngineBackedCommandStore(baselineSnapshot, baselineSnapshot, false);
         }
 
         InMemoryEngineStore baselineSnapshot() {
@@ -737,7 +713,7 @@ public final class EngineBackedCommandStore implements CommandStore {
         private synchronized EngineBackedCommandStore materializeWriteDelegate() {
             if (writeDelegate == null) {
                 final InMemoryEngineStore writableSnapshot = baselineSnapshot.snapshot();
-                writeDelegate = new EngineBackedCommandStore(writableSnapshot, baselineSnapshot);
+                writeDelegate = new EngineBackedCommandStore(writableSnapshot, baselineSnapshot, false);
             }
             return writeDelegate;
         }
@@ -758,8 +734,20 @@ public final class EngineBackedCommandStore implements CommandStore {
         }
 
         @Override
-        public boolean createCollection(final String database, final String collection) {
-            return materializeWriteDelegate().createCollection(database, collection);
+        public CommandStore withoutDocumentValidation() {
+            return materializeWriteDelegate().withoutDocumentValidation();
+        }
+
+        @Override
+        public boolean createCollection(
+                final String database, final String collection, final ValidationOptions validation) {
+            return materializeWriteDelegate().createCollection(database, collection, validation);
+        }
+
+        @Override
+        public void modifyValidation(
+                final String database, final String collection, final ValidationOptions changes) {
+            materializeWriteDelegate().modifyValidation(database, collection, changes);
         }
 
         @Override

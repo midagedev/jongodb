@@ -9,6 +9,7 @@ import org.bson.BsonDouble;
 import org.bson.BsonInt32;
 import org.bson.BsonString;
 import org.bson.BsonValue;
+import org.jongodb.engine.DocumentValidationException;
 import org.jongodb.engine.DuplicateKeyException;
 
 public final class UpdateCommandHandler implements CommandHandler {
@@ -40,6 +41,11 @@ public final class UpdateCommandHandler implements CommandHandler {
             return optionError;
         }
         optionError = CrudCommandOptionValidator.validateReadConcern(command);
+        if (optionError != null) {
+            return optionError;
+        }
+
+        optionError = CrudCommandOptionValidator.validateBypassDocumentValidation(command, "update");
         if (optionError != null) {
             return optionError;
         }
@@ -137,9 +143,28 @@ public final class UpdateCommandHandler implements CommandHandler {
                     : new CommandStore.UpdateRequest(query, updatePipeline, multi, upsert));
         }
 
-        final CommandStore.UpdateResult result;
+        final boolean ordered = !command.containsKey("ordered") || command.getBoolean("ordered").getValue();
+        final CommandStore target = CrudCommandOptionValidator.writeStore(store, command);
+        int matchedCount = 0;
+        int modifiedCount = 0;
+        final BsonArray upserted = new BsonArray();
+        final BsonArray writeErrors = new BsonArray();
         try {
-            result = store.update(database, collection, List.copyOf(updates));
+            for (int index = 0; index < updates.size() && (writeErrors.isEmpty() || !ordered); index++) {
+                try {
+                    final CommandStore.UpdateResult result =
+                            target.update(database, collection, List.of(updates.get(index)));
+                    matchedCount += result.matchedCount();
+                    modifiedCount += result.modifiedCount();
+                    for (final CommandStore.Upserted upsertedEntry : result.upserted()) {
+                        upserted.add(new BsonDocument()
+                                .append("index", new BsonInt32(index))
+                                .append("_id", upsertedEntry.id()));
+                    }
+                } catch (final DocumentValidationException exception) {
+                    writeErrors.add(CommandErrors.documentValidationWriteError(index, exception));
+                }
+            }
         } catch (final DuplicateKeyException exception) {
             return CommandErrors.duplicateKey(exception.getMessage());
         } catch (final IllegalArgumentException exception) {
@@ -147,17 +172,14 @@ public final class UpdateCommandHandler implements CommandHandler {
         }
 
         final BsonDocument response = new BsonDocument()
-                .append("n", new BsonInt32(result.matchedCount() + result.upserted().size()))
-                .append("nModified", new BsonInt32(result.modifiedCount()));
+                .append("n", new BsonInt32(matchedCount + upserted.size()))
+                .append("nModified", new BsonInt32(modifiedCount));
 
-        if (!result.upserted().isEmpty()) {
-            final BsonArray upserted = new BsonArray();
-            for (final CommandStore.Upserted upsertedEntry : result.upserted()) {
-                upserted.add(new BsonDocument()
-                        .append("index", new BsonInt32(upsertedEntry.index()))
-                        .append("_id", upsertedEntry.id()));
-            }
+        if (!upserted.isEmpty()) {
             response.append("upserted", upserted);
+        }
+        if (!writeErrors.isEmpty()) {
+            response.append("writeErrors", writeErrors);
         }
 
         return response.append("ok", new BsonDouble(1.0));

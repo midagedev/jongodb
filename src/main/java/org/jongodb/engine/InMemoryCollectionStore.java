@@ -23,6 +23,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
     private final List<Document> documents = new ArrayList<>();
     private final Map<String, IndexMetadata> indexesByName = new LinkedHashMap<>();
     private final Clock clock;
+    private ValidationOptions validation = ValidationOptions.NONE;
     // Only the live store of an engine records changes; snapshots (transaction copies) stay silent.
     private Namespace changeNamespace;
     private ChangeEventLog changeLog;
@@ -39,8 +40,14 @@ public final class InMemoryCollectionStore implements CollectionStore {
                 new IndexMetadata("_id_", idIndexKey, true, false, null, null, null, List.of("_id")));
     }
 
+    InMemoryCollectionStore(final Clock clock, final ValidationOptions validation) {
+        this(clock);
+        this.validation = validation.normalized();
+    }
+
     private InMemoryCollectionStore(final InMemoryCollectionStore source) {
         this.clock = source.clock;
+        this.validation = source.validation;
         for (final Document sourceDocument : source.documents) {
             this.documents.add(DocumentCopies.copy(sourceDocument));
         }
@@ -74,7 +81,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
     synchronized CollectionState snapshotState() {
         pruneExpiredDocuments();
-        return new CollectionState(copyDocuments(documents), listIndexes());
+        return new CollectionState(copyDocuments(documents), listIndexes(), validation);
     }
 
     synchronized void replaceState(final CollectionState state) {
@@ -91,13 +98,16 @@ public final class InMemoryCollectionStore implements CollectionStore {
         documents.addAll(copiedDocuments);
         indexesByName.clear();
         indexesByName.putAll(copiedIndexes);
+        validation = state.validation();
     }
 
     static boolean statesEqual(final CollectionState left, final CollectionState right) {
         if (left == null || right == null) {
             return left == right;
         }
-        return left.documents().equals(right.documents()) && left.indexes().equals(right.indexes());
+        return left.documents().equals(right.documents())
+                && left.indexes().equals(right.indexes())
+                && left.validation().equals(right.validation());
     }
 
     static CollectionState mergeTransactionState(
@@ -116,7 +126,32 @@ public final class InMemoryCollectionStore implements CollectionStore {
                 transaction.indexes(),
                 current.indexes());
 
-        return new CollectionState(mergedDocuments, mergedIndexes);
+        // Validation options cannot change inside a transaction, so the live ones win; a collection that only the
+        // transaction knows keeps its own.
+        final ValidationOptions mergedValidation =
+                currentState == null ? transaction.validation() : current.validation();
+        if (!mergedValidation.equals(transaction.validation())) {
+            requireStillValid(baseline.documents(), transaction.documents(), mergedValidation);
+        }
+
+        return new CollectionState(mergedDocuments, mergedIndexes, mergedValidation);
+    }
+
+    /**
+     * The transaction checked its writes against the options of its snapshot. When those changed meanwhile the server
+     * makes the transaction retry; here that is only needed if a written document no longer passes.
+     */
+    private static void requireStillValid(
+            final List<Document> baseline, final List<Document> transaction, final ValidationOptions validation) {
+        if (!validation.enforced()) {
+            return;
+        }
+        for (final Document written : diffDocuments(transaction, baseline)) {
+            if (!CollectionValidator.accepts(validation.validator(), written)) {
+                throw new WriteConflictException("commit transaction write conflict: the collection validator changed and"
+                        + " rejects _id=" + written.get("_id"));
+            }
+        }
     }
 
     public synchronized <T> T inLock(final Supplier<T> action) {
@@ -124,10 +159,122 @@ public final class InMemoryCollectionStore implements CollectionStore {
     }
 
     @Override
-    public synchronized void insertMany(List<Document> documents) {
+    public void insertMany(List<Document> documents) {
+        insertMany(documents, false);
+    }
+
+    @Override
+    public synchronized void insertMany(final List<Document> documents, final boolean bypassDocumentValidation) {
         Objects.requireNonNull(documents, "documents");
         pruneExpiredDocuments();
 
+        final List<Document> copiedDocuments = copyForInsert(documents);
+        if (!bypassDocumentValidation) {
+            requireValid(copiedDocuments);
+        }
+        validateUniqueAdditions(this.documents, copiedDocuments, indexesByName.values());
+
+        this.documents.addAll(copiedDocuments);
+        for (final Document inserted : copiedDocuments) {
+            recordInsert(inserted);
+        }
+    }
+
+    @Override
+    public synchronized void replaceAll(final List<Document> documents, final boolean bypassDocumentValidation) {
+        final List<Document> copiedDocuments = copyForInsert(documents);
+        if (!bypassDocumentValidation) {
+            requireValid(copiedDocuments);
+        }
+        validateUniqueConstraints(copiedDocuments, indexesByName.values());
+
+        this.documents.forEach(this::recordDelete);
+        this.documents.clear();
+        this.documents.addAll(copiedDocuments);
+        copiedDocuments.forEach(this::recordInsert);
+    }
+
+    @Override
+    public synchronized void mergeById(final List<Document> documents, final boolean bypassDocumentValidation) {
+        pruneExpiredDocuments();
+        final List<Document> merged = new ArrayList<>(this.documents);
+        final Map<Object, Integer> positionById = new HashMap<>();
+        for (int position = 0; position < merged.size(); position++) {
+            positionById.putIfAbsent(merged.get(position).get("_id"), position);
+        }
+
+        // The server writes $merge output as an unordered batch: a rejected document does not stop the others.
+        DocumentValidationException rejected = null;
+        for (final Document incoming : copyForInsert(documents)) {
+            final Integer position = positionById.get(incoming.get("_id"));
+            final Document existing = position == null ? null : merged.get(position);
+            final Document candidate = existing == null ? incoming : DocumentCopies.copy(existing);
+            if (existing != null) {
+                candidate.putAll(incoming);
+            }
+            if (!bypassDocumentValidation && rejectsWrite(existing, candidate)) {
+                if (rejected == null) {
+                    rejected = CollectionValidator.failure(validation.validator(), candidate);
+                }
+                continue;
+            }
+            if (existing == null) {
+                positionById.put(candidate.get("_id"), merged.size());
+                merged.add(candidate);
+            } else {
+                merged.set(position, candidate);
+            }
+        }
+        validateUniqueConstraints(merged, indexesByName.values());
+
+        for (int position = 0; position < merged.size(); position++) {
+            final Document before = position < this.documents.size() ? this.documents.get(position) : null;
+            final Document after = merged.get(position);
+            if (before == null) {
+                recordInsert(after);
+            } else if (!before.equals(after)) {
+                recordUpdate(before, after, false);
+            }
+        }
+        this.documents.clear();
+        this.documents.addAll(merged);
+        if (rejected != null) {
+            throw rejected;
+        }
+    }
+
+    @Override
+    public synchronized ValidationOptions validationOptions() {
+        return validation;
+    }
+
+    @Override
+    public synchronized void modifyValidation(final ValidationOptions changes) {
+        validation = validation.modifiedBy(changes);
+    }
+
+    private void requireValid(final List<Document> inserted) {
+        for (final Document document : inserted) {
+            if (rejectsWrite(null, document)) {
+                throw CollectionValidator.failure(validation.validator(), document);
+            }
+        }
+    }
+
+    /** {@code before} is null for an insert. A write that changes nothing is never rejected. */
+    private boolean rejectsWrite(final Document before, final Document after) {
+        if (!validation.enforced() || after.equals(before)) {
+            return false;
+        }
+        if (CollectionValidator.accepts(validation.validator(), after)) {
+            return false;
+        }
+        return before == null
+                || !validation.moderate()
+                || CollectionValidator.accepts(validation.validator(), before);
+    }
+
+    private static List<Document> copyForInsert(final List<Document> documents) {
         List<Document> copiedDocuments = new ArrayList<>(documents.size());
         for (Document document : documents) {
             if (document == null) {
@@ -139,13 +286,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             }
             copiedDocuments.add(copiedDocument);
         }
-
-        validateUniqueAdditions(this.documents, copiedDocuments, indexesByName.values());
-
-        this.documents.addAll(copiedDocuments);
-        for (final Document inserted : copiedDocuments) {
-            recordInsert(inserted);
-        }
+        return copiedDocuments;
     }
 
     @Override
@@ -335,12 +476,23 @@ public final class InMemoryCollectionStore implements CollectionStore {
     }
 
     @Override
-    public synchronized UpdateManyResult update(
+    public UpdateManyResult update(
             final Document filter,
             final Document update,
             final boolean multi,
             final boolean upsert,
             final List<Document> arrayFilters) {
+        return update(filter, update, multi, upsert, arrayFilters, false);
+    }
+
+    @Override
+    public synchronized UpdateManyResult update(
+            final Document filter,
+            final Document update,
+            final boolean multi,
+            final boolean upsert,
+            final List<Document> arrayFilters,
+            final boolean bypassDocumentValidation) {
         pruneExpiredDocuments();
         final Document effectiveFilter = filter == null ? new Document() : DocumentCopies.copy(filter);
         QueryMatcher.validate(effectiveFilter);
@@ -362,7 +514,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             if (!upsert) {
                 return new UpdateManyResult(0, 0);
             }
-            return applyUpsert(effectiveFilter, parsedUpdate);
+            return applyUpsert(effectiveFilter, parsedUpdate, bypassDocumentValidation);
         }
 
         for (final Document document : matchedDocuments) {
@@ -370,32 +522,61 @@ public final class InMemoryCollectionStore implements CollectionStore {
         }
 
         final IdentityHashMap<Document, UpdatePreview> previewsByDocument = new IdentityHashMap<>(matchedDocuments.size());
-        long modifiedCount = 0;
         for (final Document document : matchedDocuments) {
             final Document previewDocument = DocumentCopies.copy(document);
             final boolean modified = UpdateApplier.apply(previewDocument, parsedUpdate);
             previewsByDocument.put(document, new UpdatePreview(previewDocument, modified));
-            if (modified) {
-                modifiedCount++;
+        }
+        return applyPreviews(
+                matchedDocuments, previewsByDocument, parsedUpdate.replacementStyle(), bypassDocumentValidation);
+    }
+
+    private UpdateManyResult applyPreviews(
+            final List<Document> matchedDocuments,
+            final IdentityHashMap<Document, UpdatePreview> previewsByDocument,
+            final boolean replacement,
+            final boolean bypassDocumentValidation) {
+        // The server updates one document at a time: those before a rejected one stay updated.
+        DocumentValidationException rejected = null;
+        final List<Document> modifiedDocuments = new ArrayList<>(matchedDocuments.size());
+        for (final Document document : matchedDocuments) {
+            final UpdatePreview preview = previewsByDocument.get(document);
+            if (rejected == null
+                    && preview.modified()
+                    && !bypassDocumentValidation
+                    && rejectsWrite(document, preview.updatedDocument())) {
+                rejected = CollectionValidator.failure(validation.validator(), preview.updatedDocument());
+            }
+            if (rejected != null) {
+                previewsByDocument.remove(document);
+            } else if (preview.modified()) {
+                modifiedDocuments.add(document);
             }
         }
 
-        if (modifiedCount > 0) {
+        if (!modifiedDocuments.isEmpty()) {
             validateUniqueAfterUpdate(documents, previewsByDocument, indexesByName.values());
         }
 
-        for (final Document document : matchedDocuments) {
-            final UpdatePreview preview = previewsByDocument.get(document);
-            if (preview == null || !preview.modified()) {
-                continue;
-            }
+        for (final Document document : modifiedDocuments) {
             final Document before = changeLog == null ? null : DocumentCopies.copy(document);
             document.clear();
-            document.putAll(preview.updatedDocument());
-            recordUpdate(before, document, parsedUpdate.replacementStyle());
+            document.putAll(previewsByDocument.get(document).updatedDocument());
+            recordUpdate(before, document, replacement);
         }
+        if (rejected != null) {
+            throw rejected;
+        }
+        return new UpdateManyResult(matchedDocuments.size(), modifiedDocuments.size());
+    }
 
-        return new UpdateManyResult(matchedDocuments.size(), modifiedCount);
+    @Override
+    public UpdateManyResult updatePipeline(
+            final Document filter,
+            final List<Document> pipeline,
+            final boolean multi,
+            final boolean upsert) {
+        return updatePipeline(filter, pipeline, multi, upsert, false);
     }
 
     @Override
@@ -403,10 +584,11 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final Document filter,
             final List<Document> pipeline,
             final boolean multi,
-            final boolean upsert) {
+            final boolean upsert,
+            final boolean bypassDocumentValidation) {
         final boolean openedNow = AggregationExpressions.openCommandNow();
         try {
-            return updatePipelineInScope(filter, pipeline, multi, upsert);
+            return updatePipelineInScope(filter, pipeline, multi, upsert, bypassDocumentValidation);
         } finally {
             AggregationExpressions.closeCommandNow(openedNow);
         }
@@ -416,7 +598,8 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final Document filter,
             final List<Document> pipeline,
             final boolean multi,
-            final boolean upsert) {
+            final boolean upsert,
+            final boolean bypassDocumentValidation) {
         pruneExpiredDocuments();
         final Document effectiveFilter = filter == null ? new Document() : DocumentCopies.copy(filter);
         QueryMatcher.validate(effectiveFilter);
@@ -442,36 +625,17 @@ public final class InMemoryCollectionStore implements CollectionStore {
             if (!upsert) {
                 return new UpdateManyResult(0, 0);
             }
-            return applyPipelineUpsert(effectiveFilter, effectivePipeline);
+            return applyPipelineUpsert(effectiveFilter, effectivePipeline, bypassDocumentValidation);
         }
 
         final IdentityHashMap<Document, UpdatePreview> previewsByDocument =
                 new IdentityHashMap<>(matchedDocuments.size());
-        long modifiedCount = 0L;
         for (final Document document : matchedDocuments) {
             final Document updated = applyPipelineToDocument(document, effectivePipeline);
             final boolean modified = !Objects.deepEquals(document, updated);
             previewsByDocument.put(document, new UpdatePreview(updated, modified));
-            if (modified) {
-                modifiedCount++;
-            }
         }
-
-        if (modifiedCount > 0) {
-            validateUniqueAfterUpdate(documents, previewsByDocument, indexesByName.values());
-        }
-
-        for (final Document document : matchedDocuments) {
-            final UpdatePreview preview = previewsByDocument.get(document);
-            if (preview == null || !preview.modified()) {
-                continue;
-            }
-            final Document before = changeLog == null ? null : DocumentCopies.copy(document);
-            document.clear();
-            document.putAll(preview.updatedDocument());
-            recordUpdate(before, document, false);
-        }
-        return new UpdateManyResult(matchedDocuments.size(), modifiedCount);
+        return applyPreviews(matchedDocuments, previewsByDocument, false, bypassDocumentValidation);
     }
 
     private static Document applyPipelineToDocument(
@@ -490,12 +654,15 @@ public final class InMemoryCollectionStore implements CollectionStore {
     }
 
     private UpdateManyResult applyPipelineUpsert(
-            final Document filter, final List<Document> pipeline) {
+            final Document filter, final List<Document> pipeline, final boolean bypassDocumentValidation) {
         final Document upsertedDocument = applyPipelineToDocument(upsertSeed(filter), pipeline);
         if (!upsertedDocument.containsKey("_id")) {
             upsertedDocument.put("_id", new ObjectId());
         }
 
+        if (!bypassDocumentValidation) {
+            requireValid(List.of(upsertedDocument));
+        }
         validateUniqueAdditions(documents, List.of(upsertedDocument), indexesByName.values());
         documents.add(upsertedDocument);
         recordInsert(upsertedDocument);
@@ -608,7 +775,10 @@ public final class InMemoryCollectionStore implements CollectionStore {
         return null;
     }
 
-    private UpdateManyResult applyUpsert(final Document filter, final UpdateApplier.ParsedUpdate parsedUpdate) {
+    private UpdateManyResult applyUpsert(
+            final Document filter,
+            final UpdateApplier.ParsedUpdate parsedUpdate,
+            final boolean bypassDocumentValidation) {
         final Document seed = upsertSeed(filter);
         final Document upsertedDocument = DocumentCopies.copy(seed);
 
@@ -619,6 +789,9 @@ public final class InMemoryCollectionStore implements CollectionStore {
             upsertedDocument.put("_id", new ObjectId());
         }
 
+        if (!bypassDocumentValidation) {
+            requireValid(List.of(upsertedDocument));
+        }
         validateUniqueAdditions(documents, List.of(upsertedDocument), indexesByName.values());
 
         documents.add(upsertedDocument);
@@ -1066,7 +1239,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
     }
 
     private static CollectionState emptyState() {
-        return new CollectionState(List.of(), List.of());
+        return new CollectionState(List.of(), List.of(), ValidationOptions.NONE);
     }
 
     private static List<Document> copyDocuments(final List<Document> source) {
@@ -1302,7 +1475,10 @@ public final class InMemoryCollectionStore implements CollectionStore {
         }
     }
 
-    record CollectionState(List<Document> documents, List<CollectionStore.IndexDefinition> indexes) {
+    record CollectionState(
+            List<Document> documents,
+            List<CollectionStore.IndexDefinition> indexes,
+            CollectionStore.ValidationOptions validation) {
         CollectionState {
             documents = documents == null ? List.of() : copyDocuments(documents);
             indexes = indexes == null ? List.of() : List.copyOf(indexes);

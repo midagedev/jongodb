@@ -65,7 +65,11 @@ class QuerySemanticsTest {
                 "{'z.0.0':'f'} | 1",
                 "{'nn.b':1} | 2",
                 "{'nn.0.b':1} | 1 2",
+                "{'a.0':[1,2]} | 3",
+                "{'a.0':1} | 1",
                 "{a:{$elemMatch:{$in:[2]}}} | 1",
+                "{items:{$elemMatch:{$comment:'x',sku:'b'}}} | 1",
+                "{a:{$elemMatch:{$jsonSchema:{required:['x']}}}} | 4",
                 "{a:{$elemMatch:{'0':1}}} | 3",
                 "{a:{$elemMatch:{$not:{$gt:1}}}} | 1 3 4",
                 // Operators.
