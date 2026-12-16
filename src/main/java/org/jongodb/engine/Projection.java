@@ -6,13 +6,18 @@ import java.util.Map;
 import org.bson.BsonArray;
 import org.bson.BsonDocument;
 import org.bson.BsonDocumentReader;
+import org.bson.BsonDocumentWriter;
 import org.bson.BsonValue;
 import org.bson.Document;
 import org.bson.codecs.DecoderContext;
 import org.bson.codecs.DocumentCodec;
+import org.bson.codecs.EncoderContext;
 
 /**
- * Find projection (inclusion, exclusion, {@code $slice}, {@code $elemMatch}, positional {@code $}).
+ * Find projection (inclusion, exclusion, {@code $slice}, {@code $elemMatch}, positional {@code $}, computed fields).
+ *
+ * <p>Included fields keep the order of the document; {@code $elemMatch} and computed fields follow in the order of the
+ * specification.
  *
  * <p>{@code $slice} alone is an exclusion projection unless {@code _id: 1} is also present.
  * {@code $elemMatch} alone is an inclusion projection.
@@ -61,6 +66,9 @@ public final class Projection {
                 projected.append("_id", copyValue(document.get("_id")));
             }
             projectChildren(document, parsed.root, projected, effectiveQuery, "");
+            if (parsed.computes) {
+                computeChildren(toDocument(document), document, parsed.root, projected);
+            }
             return projected;
         }
         final BsonDocument projected = (BsonDocument) copyValue(document);
@@ -76,16 +84,23 @@ public final class Projection {
         private final Node root;
         private final boolean includeId;
         private final boolean identity;
+        private final boolean computes;
 
-        private Parsed(final Mode mode, final Node root, final boolean includeId, final boolean identity) {
+        private Parsed(
+                final Mode mode,
+                final Node root,
+                final boolean includeId,
+                final boolean identity,
+                final boolean computes) {
             this.mode = mode;
             this.root = root;
             this.includeId = includeId;
             this.identity = identity;
+            this.computes = computes;
         }
 
         static Parsed identity() {
-            return new Parsed(Mode.EXCLUSION, Node.intermediate(), true, true);
+            return new Parsed(Mode.EXCLUSION, Node.intermediate(), true, true, false);
         }
     }
 
@@ -100,7 +115,8 @@ public final class Projection {
         EXCLUDE,
         SLICE,
         ELEM_MATCH,
-        POSITIONAL
+        POSITIONAL,
+        EXPRESSION
     }
 
     private static final class Node {
@@ -110,6 +126,7 @@ public final class Projection {
         private final int sliceLimit;
         private final BsonDocument elemMatch;
         private final String positionalPath;
+        private final Object expression;
 
         private Node(
                 final Kind kind,
@@ -117,38 +134,44 @@ public final class Projection {
                 final Integer sliceSkip,
                 final int sliceLimit,
                 final BsonDocument elemMatch,
-                final String positionalPath) {
+                final String positionalPath,
+                final Object expression) {
             this.kind = kind;
             this.children = children;
             this.sliceSkip = sliceSkip;
             this.sliceLimit = sliceLimit;
             this.elemMatch = elemMatch;
             this.positionalPath = positionalPath;
+            this.expression = expression;
         }
 
         private static Node intermediate() {
-            return new Node(Kind.INTERMEDIATE, new LinkedHashMap<>(), null, 0, null, null);
+            return new Node(Kind.INTERMEDIATE, new LinkedHashMap<>(), null, 0, null, null, null);
         }
 
         private static Node include() {
-            return new Node(Kind.INCLUDE, Map.of(), null, 0, null, null);
+            return new Node(Kind.INCLUDE, Map.of(), null, 0, null, null, null);
         }
 
         private static Node exclude() {
-            return new Node(Kind.EXCLUDE, Map.of(), null, 0, null, null);
+            return new Node(Kind.EXCLUDE, Map.of(), null, 0, null, null, null);
         }
 
         private static Node slice(final Integer skip, final int limit) {
-            return new Node(Kind.SLICE, Map.of(), skip, limit, null, null);
+            return new Node(Kind.SLICE, Map.of(), skip, limit, null, null, null);
         }
 
         private static Node elemMatch(final BsonDocument criteria) {
-            return new Node(Kind.ELEM_MATCH, Map.of(), null, 0, criteria, null);
+            return new Node(Kind.ELEM_MATCH, Map.of(), null, 0, criteria, null, null);
         }
 
         private static Node positional(final String path) {
-            return new Node(Kind.POSITIONAL, Map.of(), null, 0, null, path);
+            return new Node(Kind.POSITIONAL, Map.of(), null, 0, null, path, null);
         }
+    }
+
+    private static Node expressionNode(final BsonValue expression) {
+        return new Node(Kind.EXPRESSION, Map.of(), null, 0, null, null, toJava(expression));
     }
 
     private static final class Parser {
@@ -158,6 +181,7 @@ public final class Projection {
         private boolean hasSlice;
         private boolean hasElemMatch;
         private boolean hasPositional;
+        private boolean hasExpression;
         private boolean idIncludedEntirely;
         private boolean idExcludedEntirely;
         private boolean idSpecified;
@@ -176,7 +200,7 @@ public final class Projection {
                 type = computeType();
             }
             final boolean includeId = includeId(type);
-            return new Parsed(type, root, includeId, false);
+            return new Parsed(type, root, includeId, false, hasExpression || hasElemMatch);
         }
 
         private Mode computeType() {
@@ -235,10 +259,20 @@ public final class Projection {
             if (positional) {
                 throw new Failure(31308, "Location31308", "positional projection cannot be used with a literal");
             }
-            throw new Failure(
-                    51271,
-                    "Location51271",
-                    "Bad projection specification, cannot use computed fields when parsing a spec in kBanComputedFields mode");
+            parseExpression(field, value, parent);
+        }
+
+        // Anything that is not a flag is an aggregation expression: "$name", a literal, {$op: ...}.
+        private void parseExpression(final String field, final BsonValue expression, final Node parent) {
+            if (type == Mode.EXCLUSION) {
+                throw new Failure(
+                        31252,
+                        "Location31252",
+                        "Cannot use an expression for field " + field + " in an exclusion projection");
+            }
+            type = Mode.INCLUSION;
+            hasExpression = true;
+            place(parent, splitPath(field), expressionNode(expression));
         }
 
         private void parseSubObject(
@@ -260,7 +294,8 @@ public final class Projection {
                         parseElemMatch(field, subObject.get(operator), parent, parentIsRoot);
                         return;
                     }
-                    throw new Failure(31325, "Location31325", "Unknown expression " + operator);
+                    parseExpression(field, subObject, parent);
+                    return;
                 }
             }
             final Node container = descend(parent, splitPath(field));
@@ -431,13 +466,14 @@ public final class Projection {
             final BsonDocument target,
             final BsonDocument query,
             final String path) {
-        for (final Map.Entry<String, Node> entry : node.children.entrySet()) {
+        for (final Map.Entry<String, BsonValue> entry : source.entrySet()) {
             final String field = entry.getKey();
-            if (!source.containsKey(field)) {
+            final Node child = node.children.get(field);
+            if (child == null) {
                 continue;
             }
             final String childPath = path.isEmpty() ? field : path + "." + field;
-            final BsonValue projected = projectValue(source.get(field), entry.getValue(), query, childPath);
+            final BsonValue projected = projectValue(entry.getValue(), child, query, childPath);
             if (projected != null) {
                 target.append(field, projected);
             }
@@ -449,7 +485,7 @@ public final class Projection {
         return switch (node.kind) {
             case INCLUDE -> copyValue(value);
             case SLICE -> sliceValue(value, node);
-            case ELEM_MATCH -> projectElemMatch(value, node.elemMatch);
+            case ELEM_MATCH, EXPRESSION -> null; // Appended by computeChildren.
             case POSITIONAL -> projectPositional(value, node.positionalPath, query);
             case INTERMEDIATE -> projectIntermediate(value, node, query, path);
             case EXCLUDE -> null;
@@ -466,18 +502,63 @@ public final class Projection {
         if (value != null && value.isArray()) {
             final BsonArray projected = new BsonArray();
             for (final BsonValue element : value.asArray()) {
-                if (element != null && element.isDocument()) {
+                // Elements that are neither documents nor arrays have no such field and are dropped.
+                if (element.isDocument() || element.isArray()) {
                     projected.add(projectIntermediate(element, node, query, path));
-                } else if (element != null && element.isArray()) {
-                    final BsonValue nested = projectIntermediate(element, node, query, path);
-                    projected.add(nested == null ? new BsonArray() : nested);
-                } else {
-                    projected.add(copyValue(element));
                 }
             }
             return projected;
         }
         return null;
+    }
+
+    private static void computeChildren(
+            final Document source, final BsonValue original, final Node node, final BsonDocument target) {
+        for (final Map.Entry<String, Node> entry : node.children.entrySet()) {
+            final String field = entry.getKey();
+            final Node child = entry.getValue();
+            if (child.kind == Kind.ELEM_MATCH) {
+                final BsonValue matched = projectElemMatch(original.asDocument().get(field), child.elemMatch);
+                if (matched != null) {
+                    target.append(field, matched);
+                }
+            } else if (child.kind == Kind.EXPRESSION) {
+                final Object value = AggregationExpressions.evaluate(source, child.expression);
+                target.remove(field);
+                if (!AggregationExpressions.isMissing(value)) {
+                    target.append(field, toBson(value));
+                }
+            } else if (child.kind == Kind.INTERMEDIATE && computes(child)) {
+                target.put(field, computeNested(source, target.get(field), child));
+            }
+        }
+    }
+
+    private static boolean computes(final Node node) {
+        return node.kind == Kind.EXPRESSION || node.children.values().stream().anyMatch(Projection::computes);
+    }
+
+    // A computed "a.b" is set in every element when a is an array, and replaces a scalar a with a document.
+    private static BsonValue computeNested(final Document source, final BsonValue existing, final Node node) {
+        if (existing != null && existing.isArray()) {
+            final BsonArray elements = new BsonArray();
+            for (final BsonValue element : existing.asArray()) {
+                elements.add(computeNested(source, element, node));
+            }
+            return elements;
+        }
+        final BsonDocument nested = existing != null && existing.isDocument() ? existing.asDocument() : new BsonDocument();
+        computeChildren(source, nested, node, nested);
+        return nested;
+    }
+
+    private static BsonValue toBson(final Object value) {
+        final BsonDocument holder = new BsonDocument();
+        DOCUMENT_CODEC.encode(
+                new BsonDocumentWriter(holder),
+                new Document("v", value),
+                EncoderContext.builder().isEncodingCollectibleDocument(false).build());
+        return holder.get("v");
     }
 
     private static void excludeChildren(
@@ -560,7 +641,7 @@ public final class Projection {
 
     private static BsonValue projectElemMatch(final BsonValue value, final BsonDocument criteria) {
         if (value == null || !value.isArray()) {
-            return copyValue(value);
+            return null;
         }
         for (final BsonValue element : value.asArray()) {
             if (elementSatisfies(element, criteria)) {

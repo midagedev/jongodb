@@ -134,7 +134,9 @@ class QueryMatcherTest {
                         new Document(
                                 "$or",
                                 List.of(new Document("role", "admin"), new Document("score", 7)))));
-        assertTrue(QueryMatcher.matches(document, new Document("$not", new Document("role", "admin"))));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> QueryMatcher.matches(document, new Document("$not", new Document("role", "admin"))));
         assertTrue(
                 QueryMatcher.matches(
                         document,
@@ -156,7 +158,6 @@ class QueryMatcherTest {
                         new Document(
                                 "$or",
                                 List.of(new Document("role", "admin"), new Document("score", 100)))));
-        assertFalse(QueryMatcher.matches(document, new Document("$not", new Document("role", "user"))));
         assertFalse(QueryMatcher.matches(document, new Document("$nor", List.of(new Document("score", 7)))));
     }
 

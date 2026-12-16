@@ -45,6 +45,15 @@ final class CommandErrors {
         return error(message, CODE_FAILED_TO_PARSE, "FailedToParse");
     }
 
+    /** A failure the server identifies by number only. */
+    static BsonDocument location(final int code, final String message) {
+        return error(message, code, "Location" + code);
+    }
+
+    static BsonDocument unknownField(final String request, final String field) {
+        return error("BSON field '" + request + "." + field + "' is an unknown field.", 40415, "IDLUnknownField");
+    }
+
     static BsonDocument typeMismatch(final String message) {
         return error(message, CODE_INVALID_ARGUMENT, "TypeMismatch");
     }

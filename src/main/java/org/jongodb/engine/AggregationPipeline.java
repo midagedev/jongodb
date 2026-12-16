@@ -130,6 +130,7 @@ public final class AggregationPipeline {
             final Object stageDefinition,
             final CollationSupport.Config collation) {
         final Document filter = requireDocument(stageDefinition, "$match stage requires a document");
+        QueryMatcher.validate(filter);
         final List<Document> output = new ArrayList<>();
         for (final Document document : input) {
             if (QueryMatcher.matches(document, filter, collation)) {

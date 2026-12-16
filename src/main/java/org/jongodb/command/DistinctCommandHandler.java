@@ -2,15 +2,13 @@ package org.jongodb.command;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import org.bson.BsonArray;
-import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
-import org.bson.BsonInt32;
-import org.bson.BsonInt64;
-import org.bson.BsonString;
-import org.bson.BsonType;
 import org.bson.BsonValue;
+import org.jongodb.engine.BsonOrder;
 import org.jongodb.engine.CollationSupport;
 
 public final class DistinctCommandHandler implements CommandHandler {
@@ -65,6 +63,7 @@ public final class DistinctCommandHandler implements CommandHandler {
 
         final List<BsonDocument> matches;
         try {
+            IndexHint.resolve(store, database, collection, command);
             matches = store.find(database, collection, query, collation);
         } catch (final IllegalArgumentException exception) {
             return CommandExceptionMapper.fromIllegalArgument(exception);
@@ -76,114 +75,45 @@ public final class DistinctCommandHandler implements CommandHandler {
                 .append("ok", new BsonDouble(1.0));
     }
 
+    // Sorted, because the server collects the values in an ordered set.
     private static BsonArray distinctValues(
             final List<BsonDocument> matches, final String[] path, final CollationSupport.Config collation) {
-        final List<BsonValue> seen = new ArrayList<>();
-        final BsonArray values = new BsonArray();
-
+        final TreeSet<BsonValue> values =
+                new TreeSet<>((left, right) -> BsonOrder.compare(left, right, collation));
         for (final BsonDocument match : matches) {
-            final List<BsonValue> extracted = new ArrayList<>();
-            collectPathValues(match, path, 0, extracted);
-            for (final BsonValue value : extracted) {
-                if (containsByCollation(seen, value, collation)) {
-                    continue;
-                }
-                seen.add(value);
-                values.add(value);
-            }
+            collectPathValues(match, path, 0, values);
         }
-        return values;
+        return new BsonArray(new ArrayList<>(values));
     }
 
     private static void collectPathValues(
-            final BsonValue current,
-            final String[] path,
-            final int depth,
-            final List<BsonValue> out) {
+            final BsonValue current, final String[] path, final int depth, final Set<BsonValue> out) {
         if (current == null) {
             return;
         }
         if (depth == path.length) {
-            appendTerminalValues(current, out);
+            if (current.isArray()) {
+                out.addAll(current.asArray());
+            } else {
+                out.add(current);
+            }
             return;
         }
-
         if (current.isDocument()) {
             collectPathValues(current.asDocument().get(path[depth]), path, depth + 1, out);
             return;
         }
-
         if (current.isArray()) {
+            final int position = DocumentOrder.arrayPosition(path[depth]);
+            if (position >= 0 && position < current.asArray().size()) {
+                collectPathValues(current.asArray().get(position), path, depth + 1, out);
+            }
             for (final BsonValue item : current.asArray()) {
-                collectPathValues(item, path, depth, out);
-            }
-        }
-    }
-
-    private static void appendTerminalValues(final BsonValue value, final List<BsonValue> out) {
-        if (value == null) {
-            return;
-        }
-        if (value.isArray()) {
-            for (final BsonValue item : value.asArray()) {
-                appendTerminalValues(item, out);
-            }
-            return;
-        }
-        out.add(value);
-    }
-
-    private static boolean containsByCollation(
-            final List<BsonValue> seen, final BsonValue candidate, final CollationSupport.Config collation) {
-        for (final BsonValue existing : seen) {
-            if (bsonValueEquals(existing, candidate, collation)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean bsonValueEquals(
-            final BsonValue left, final BsonValue right, final CollationSupport.Config collation) {
-        if (left == right) {
-            return true;
-        }
-        if (left == null || right == null) {
-            return false;
-        }
-        if (left.getBsonType() != right.getBsonType()) {
-            return false;
-        }
-
-        if (left.getBsonType() == BsonType.STRING) {
-            return collation.compareStrings(left.asString().getValue(), right.asString().getValue()) == 0;
-        }
-        if (left.getBsonType() == BsonType.DOCUMENT) {
-            if (left.asDocument().size() != right.asDocument().size()) {
-                return false;
-            }
-            for (final String key : left.asDocument().keySet()) {
-                if (!right.asDocument().containsKey(key)) {
-                    return false;
-                }
-                if (!bsonValueEquals(left.asDocument().get(key), right.asDocument().get(key), collation)) {
-                    return false;
+                if (item.isDocument()) {
+                    collectPathValues(item, path, depth, out);
                 }
             }
-            return true;
         }
-        if (left.getBsonType() == BsonType.ARRAY) {
-            if (left.asArray().size() != right.asArray().size()) {
-                return false;
-            }
-            for (int i = 0; i < left.asArray().size(); i++) {
-                if (!bsonValueEquals(left.asArray().get(i), right.asArray().get(i), collation)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        return left.equals(right);
     }
 
     private static String[] splitPath(final String key) {

@@ -53,7 +53,7 @@ final class MongoValueComparator {
             return compareLists(asList(left), asList(right), collation);
         }
         if (isBinary(left) && isBinary(right)) {
-            return compareBytes(binaryBytes(left), binaryBytes(right));
+            return compareBinaries(left, right);
         }
         if (left instanceof ObjectId leftObjectId && right instanceof ObjectId rightObjectId) {
             return compareBytes(leftObjectId.toByteArray(), rightObjectId.toByteArray());
@@ -84,6 +84,10 @@ final class MongoValueComparator {
 
     static boolean equals(final Object left, final Object right) {
         return typeRank(left) == typeRank(right) && compare(left, right) == 0;
+    }
+
+    static boolean sameType(final Object left, final Object right) {
+        return typeRank(left) == typeRank(right);
     }
 
     static int hash(final Object value) {
@@ -158,6 +162,19 @@ final class MongoValueComparator {
             }
         }
         return Integer.compare(left.size(), right.size());
+    }
+
+    private static int compareBinaries(final Object left, final Object right) {
+        final int byLength = Integer.compare(binaryBytes(left).length, binaryBytes(right).length);
+        if (byLength != 0) {
+            return byLength;
+        }
+        final int bySubtype = Integer.compare(binarySubtype(left), binarySubtype(right));
+        return bySubtype != 0 ? bySubtype : compareBytes(binaryBytes(left), binaryBytes(right));
+    }
+
+    private static int binarySubtype(final Object value) {
+        return value instanceof Binary binary ? Byte.toUnsignedInt(binary.getType()) : 0;
     }
 
     private static int compareBytes(final byte[] left, final byte[] right) {

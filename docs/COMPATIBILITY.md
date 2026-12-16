@@ -19,7 +19,7 @@ Certification context:
 | `buildInfo` | Partial | Stable subset of fields |
 | `getParameter` | Partial | Only selected parameters |
 | `insert` | Partial | Single/batch insert, ordered and unordered (`ordered=false`); duplicate keys return `ok: 1` with `writeErrors` (ordered stops at the first, unordered continues). `writeErrors` carry no `keyPattern`/`keyValue` |
-| `find` | Partial | Core filter support; projection (inclusion, exclusion, dotted paths, `$slice`, `$elemMatch`, positional `$`; mixed modes fail with 31254/31253); sort ranks null and missing equally and orders arrays by their min (ascending) or max (descending) element; collation subset (`locale`/`strength`/`caseLevel`) applied to query + sort |
+| `find` | Partial | Core filter support; projection (inclusion, exclusion, dotted paths, `$slice`, `$elemMatch`, positional `$`, computed fields; mixed modes fail with 31254/31253); sort ranks null and missing equally and orders arrays by their min (ascending) or max (descending) element; collation subset (`locale`/`strength`/`caseLevel`) applied to query + sort; `hint` must name an existing index and sets the order when there is no `sort`, `min`/`max` bound the hinted index; `returnKey`/`showRecordId` are rejected |
 | `aggregate` | Partial | Tier-1/Tier-2 subset plus minimal `$graphLookup`; collation subset applied to `$match`/`$sort`/`$sortByCount` |
 | `getMore` | Supported | Cursor paging; `$changeStream` cursors await new events up to `maxTimeMS` (default 1s) |
 | `killCursors` | Supported | Cursor cancellation |
@@ -59,10 +59,16 @@ Implemented operators:
 - Set/membership: `$in`, `$nin`
 - Existence/type: `$exists`, `$type`
 - Array: `$size`, `$elemMatch`, `$all`
+- Numeric and bitwise: `$mod`, `$bitsAllSet`, `$bitsAnySet`, `$bitsAllClear`, `$bitsAnyClear`
 - Regex: `$regex` + `$options`, pattern literals
-- Logical: `$and`, `$or`, `$nor`, top-level `$not`, field-level `$not`
+- Logical: `$and`, `$or`, `$nor`, field-level `$not`
 - Expression: top-level `$expr` with the aggregation expression set
+- Annotation: top-level `$comment` (ignored)
 - Schema: `$jsonSchema` with `required`, `properties`, `bsonType`, `enum`, `minimum`/`maximum`, `additionalProperties`
+
+A filter is checked before any document is read: an unknown operator or a malformed operand fails with `BadValue` even on an empty or missing collection. Known operators that are not implemented (`$where`, `$text`, `$near`, `$nearSphere`, `$geoWithin`, `$geoIntersects`) fail with `NotImplemented`.
+
+Documents and arrays compare as whole values in BSON order, so `{o: {a: 1, b: 2}}` does not match a stored `{b: 2, a: 1}`. Range operators match only values of the operand's type.
 
 Equality, `$in`/`$nin`, array membership, and `$elemMatch` compare int/long/double/decimal by numeric value. `$nin` containing `null` excludes documents missing the field. `$elemMatch` applies `$and`/`$or`/`$nor` to a single element.
 - Positional dotted paths: array-index path resolution (for example `items.0.sku`); `$expr` field paths follow aggregation semantics, so `$metrics.0` does not index an array
