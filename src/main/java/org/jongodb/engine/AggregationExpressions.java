@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.IntPredicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.bson.BsonRegularExpression;
 import org.bson.BsonTimestamp;
@@ -33,6 +34,8 @@ import org.bson.types.ObjectId;
 /** Expression evaluator used by aggregation stages and aggregation-pipeline updates. */
 final class AggregationExpressions {
     private static final Object MISSING = new Object();
+    /** Returned by the operator families split into sibling classes for operators they do not own. */
+    static final Object UNHANDLED = new Object();
     private static final ZonedDateTime REFERENCE =
             ZonedDateTime.of(2000, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC);
     private static final long DATE_TRUNC_REFERENCE_UTC_MILLIS = 946_684_800_000L;
@@ -48,27 +51,17 @@ final class AggregationExpressions {
     // $$NOW and $$CLUSTER_TIME hold one value per command: nested executions ($facet, $lookup) and the
     // per-document executions of a multi-document pipeline update reuse the outermost capture.
     private static final ThreadLocal<Long> COMMAND_NOW = new ThreadLocal<>();
+    // User variables ($let, $map/$filter "as", $reduce $$this/$$value) for the expression being evaluated.
+    private static final ThreadLocal<Scope> VARIABLES = new ThreadLocal<>();
+
+    private record Scope(String name, Object value, Scope parent) {}
 
     private AggregationExpressions() {}
 
     static Object evaluate(final Document source, final Object expression) {
         if (expression instanceof String pathExpression && pathExpression.startsWith("$")) {
-            if ("$$ROOT".equals(pathExpression) || "$$CURRENT".equals(pathExpression)) {
-                return DocumentCopies.copy(source);
-            }
-            if ("$$NOW".equals(pathExpression)) {
-                return new Date(commandMillis());
-            }
-            if ("$$CLUSTER_TIME".equals(pathExpression)) {
-                // Reference server on a standalone rejects this variable. Callers still need one
-                // timestamp per execution, aligned with $$NOW, increment 1.
-                final long millis = commandMillis();
-                return new BsonTimestamp((int) Math.floorDiv(millis, 1000L), 1);
-            }
             if (pathExpression.startsWith("$$")) {
-                throw new UnsupportedFeatureException(
-                        "aggregation.expression.variable",
-                        "unsupported aggregation variable: " + pathExpression);
+                return resolveVariable(source, pathExpression.substring(2));
             }
             return resolvePath(source, pathExpression.substring(1));
         }
@@ -98,6 +91,97 @@ final class AggregationExpressions {
             return evaluated;
         }
         return DocumentCopies.copyAny(expression);
+    }
+
+    /**
+     * Evaluates {@code body} with {@code variables} bound on top of the current scope. Inner bindings
+     * shadow outer ones; the previous scope is restored when the body returns or throws.
+     */
+    static <T> T withVariables(final Map<String, Object> variables, final Supplier<T> body) {
+        final Scope previous = VARIABLES.get();
+        Scope scope = previous;
+        for (final Map.Entry<String, Object> entry : variables.entrySet()) {
+            scope = new Scope(entry.getKey(), entry.getValue(), scope);
+        }
+        VARIABLES.set(scope);
+        try {
+            return body.get();
+        } finally {
+            if (previous == null) {
+                VARIABLES.remove();
+            } else {
+                VARIABLES.set(previous);
+            }
+        }
+    }
+
+    static Object withVariable(final String name, final Object value, final Supplier<Object> body) {
+        final Map<String, Object> single = new LinkedHashMap<>(1);
+        single.put(name, value);
+        return withVariables(single, body);
+    }
+
+    /** Rejects names the server would refuse for user variables ($let vars, $map/$filter as). */
+    static String requireVariableName(final Object rawName, final String operator) {
+        if (!(rawName instanceof String name) || name.isEmpty()) {
+            throw new IllegalArgumentException(operator + " variable name must be a non-empty string");
+        }
+        final char first = name.charAt(0);
+        if (!(first >= 'a' && first <= 'z') && first < 0x80) {
+            throw new IllegalArgumentException(
+                    "'" + name + "' starts with an invalid character for a user variable name");
+        }
+        for (int index = 1; index < name.length(); index++) {
+            final char current = name.charAt(index);
+            if (current < 0x80 && !Character.isLetterOrDigit(current) && current != '_') {
+                throw new IllegalArgumentException(
+                        "'" + name + "' contains an invalid character for a variable name");
+            }
+        }
+        return name;
+    }
+
+    private static Object resolveVariable(final Document source, final String reference) {
+        final int dot = reference.indexOf('.');
+        final String name = dot < 0 ? reference : reference.substring(0, dot);
+        final String rest = dot < 0 ? null : reference.substring(dot + 1);
+        final Object value;
+        switch (name) {
+            case "ROOT", "CURRENT" -> {
+                if (rest == null) {
+                    return DocumentCopies.copy(source);
+                }
+                value = source;
+            }
+            case "NOW" -> value = new Date(commandMillis());
+            // Reference server on a standalone rejects $$CLUSTER_TIME. Callers still need one
+            // timestamp per execution, aligned with $$NOW, increment 1.
+            case "CLUSTER_TIME" -> value = new BsonTimestamp((int) Math.floorDiv(commandMillis(), 1000L), 1);
+            case "REMOVE" -> value = MISSING;
+            default -> {
+                Scope scope = VARIABLES.get();
+                while (scope != null && !scope.name().equals(name)) {
+                    scope = scope.parent();
+                }
+                if (scope == null) {
+                    if (!name.isEmpty() && Character.isUpperCase(name.charAt(0))) {
+                        throw new UnsupportedFeatureException(
+                                "aggregation.expression.variable",
+                                "unsupported aggregation variable: $$" + reference);
+                    }
+                    throw new IllegalArgumentException("Use of undefined variable: " + name);
+                }
+                value = scope.value();
+            }
+        }
+        if (rest == null) {
+            return isMissing(value) ? MISSING : DocumentCopies.copyAny(value);
+        }
+        return resolvePath(value, rest);
+    }
+
+    static Object missing() {
+        return MISSING;
     }
 
     static boolean isMissing(final Object value) {
@@ -158,10 +242,24 @@ final class AggregationExpressions {
             case "$substrCP" -> evaluateSubstrCp(source, operand);
             case "$split" -> evaluateSplit(source, operand);
             case "$strLenCP" -> evaluateStrLenCp(source, operand);
-            case "$trim" -> evaluateTrim(source, operand);
-            default -> throw new UnsupportedFeatureException(
-                    "aggregation.expression." + operator,
-                    "unsupported aggregation expression: " + operator);
+            case "$trim" -> evaluateTrim(source, operand, "$trim", true, true);
+            case "$ltrim" -> evaluateTrim(source, operand, "$ltrim", true, false);
+            case "$rtrim" -> evaluateTrim(source, operand, "$rtrim", false, true);
+            default -> {
+                Object result = AggregationArrayExpressions.evaluateOperator(source, operator, operand);
+                if (result == UNHANDLED) {
+                    result = AggregationScalarExpressions.evaluateOperator(source, operator, operand);
+                }
+                if (result == UNHANDLED) {
+                    result = AggregationDateExpressions.evaluateOperator(source, operator, operand);
+                }
+                if (result == UNHANDLED) {
+                    throw new UnsupportedFeatureException(
+                            "aggregation.expression." + operator,
+                            "unsupported aggregation expression: " + operator);
+                }
+                yield result;
+            }
         };
     }
 
@@ -471,7 +569,7 @@ final class AggregationExpressions {
         return truncated.toInstant();
     }
 
-    private static DayOfWeek parseDayOfWeek(final Object value) {
+    static DayOfWeek parseDayOfWeek(final Object value) {
         if (!(value instanceof String text)) {
             throw new IllegalArgumentException("$dateTrunc.startOfWeek must evaluate to a string");
         }
@@ -487,7 +585,7 @@ final class AggregationExpressions {
         };
     }
 
-    private static boolean isUtc(final String timezone) {
+    static boolean isUtc(final String timezone) {
         return "UTC".equalsIgnoreCase(timezone)
                 || "GMT".equalsIgnoreCase(timezone)
                 || "Etc/UTC".equalsIgnoreCase(timezone)
@@ -511,21 +609,42 @@ final class AggregationExpressions {
         return number.intValue();
     }
 
-    private static Object resolvePath(final Object source, final String path) {
+    // Field paths traverse arrays the way the server does: "$items.price" over an array of documents
+    // yields the array of each element's price, skipping elements without the field and scalars.
+    static Object resolvePath(final Object source, final String path) {
         if (path == null || path.isEmpty()) {
             return MISSING;
         }
-        Object current = source;
-        for (final String segment : path.split("\\.")) {
-            if (!(current instanceof Map<?, ?> map) || !map.containsKey(segment)) {
-                return MISSING;
-            }
-            current = map.get(segment);
-        }
-        return DocumentCopies.copyAny(current);
+        final Object resolved = resolveSegments(source, path.split("\\."), 0);
+        return isMissing(resolved) ? MISSING : DocumentCopies.copyAny(resolved);
     }
 
-    private static String typeName(final Object value) {
+    private static Object resolveSegments(final Object current, final String[] segments, final int index) {
+        if (index == segments.length) {
+            return current;
+        }
+        if (current instanceof Map<?, ?> map) {
+            if (!map.containsKey(segments[index])) {
+                return MISSING;
+            }
+            return resolveSegments(map.get(segments[index]), segments, index + 1);
+        }
+        if (current instanceof List<?> list) {
+            final List<Object> values = new ArrayList<>(list.size());
+            for (final Object element : list) {
+                if (element instanceof Map<?, ?> || element instanceof List<?>) {
+                    final Object value = resolveSegments(element, segments, index);
+                    if (!isMissing(value)) {
+                        values.add(value);
+                    }
+                }
+            }
+            return values;
+        }
+        return MISSING;
+    }
+
+    static String typeName(final Object value) {
         if (isMissing(value)) {
             return "missing";
         }
@@ -571,7 +690,7 @@ final class AggregationExpressions {
         return value.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT);
     }
 
-    private static List<?> requireArguments(
+    static List<?> requireArguments(
             final Object operand,
             final String operator,
             final int minimum,
@@ -588,7 +707,7 @@ final class AggregationExpressions {
         return list;
     }
 
-    private static Map<String, Object> stringMap(final Map<?, ?> rawMap) {
+    static Map<String, Object> stringMap(final Map<?, ?> rawMap) {
         final Map<String, Object> output = new LinkedHashMap<>();
         for (final Map.Entry<?, ?> entry : rawMap.entrySet()) {
             if (!(entry.getKey() instanceof String key)) {
@@ -599,7 +718,7 @@ final class AggregationExpressions {
         return output;
     }
 
-    private static BigDecimal toBigDecimal(final Number value) {
+    static BigDecimal toBigDecimal(final Number value) {
         if (value instanceof BigDecimal bigDecimal) {
             return bigDecimal;
         }
@@ -739,7 +858,7 @@ final class AggregationExpressions {
         return definition.containsKey("date") || definition.containsKey("timezone");
     }
 
-    private static Instant coerceInstant(final Object value) {
+    static Instant coerceInstant(final Object value) {
         if (value instanceof Date date) {
             return date.toInstant();
         }
@@ -781,7 +900,7 @@ final class AggregationExpressions {
         }
     }
 
-    private static String formatDate(final String format, final ZonedDateTime zoned) {
+    static String formatDate(final String format, final ZonedDateTime zoned) {
         final StringBuilder formatted = new StringBuilder(format.length() + 16);
         for (int index = 0; index < format.length(); index++) {
             final char current = format.charAt(index);
@@ -833,7 +952,7 @@ final class AggregationExpressions {
         return (totalSeconds < 0 ? "-" : "+") + pad(hours, 2) + pad(minutes, 2);
     }
 
-    private static ZoneId resolveZone(final String timezone) {
+    static ZoneId resolveZone(final String timezone) {
         if (isUtc(timezone)) {
             return ZoneOffset.UTC;
         }
@@ -935,7 +1054,7 @@ final class AggregationExpressions {
         }
     }
 
-    private static long weekDistance(
+    static long weekDistance(
             final LocalDate start, final LocalDate end, final DayOfWeek startOfWeek) {
         final long days = ChronoUnit.DAYS.between(start, end);
         return (days + dayIndex(start, startOfWeek) - dayIndex(end, startOfWeek)) / 7L;
@@ -1050,18 +1169,23 @@ final class AggregationExpressions {
         return text.codePointCount(0, text.length());
     }
 
-    private static Object evaluateTrim(final Document source, final Object operand) {
+    private static Object evaluateTrim(
+            final Document source,
+            final Object operand,
+            final String operator,
+            final boolean leading,
+            final boolean trailing) {
         if (!(operand instanceof Map<?, ?> rawDefinition)) {
-            throw new IllegalArgumentException("$trim requires a document argument");
+            throw new IllegalArgumentException(operator + " requires a document argument");
         }
         final Map<String, Object> definition = stringMap(rawDefinition);
         for (final String key : definition.keySet()) {
             if (!"input".equals(key) && !"chars".equals(key)) {
-                throw new IllegalArgumentException("unsupported $trim option: " + key);
+                throw new IllegalArgumentException("unsupported " + operator + " option: " + key);
             }
         }
         if (!definition.containsKey("input")) {
-            throw new IllegalArgumentException("$trim requires input");
+            throw new IllegalArgumentException(operator + " requires input");
         }
         final Object inputValue = evaluate(source, definition.get("input"));
         if (inputValue == null || isMissing(inputValue)) {
@@ -1079,16 +1203,16 @@ final class AggregationExpressions {
                 return null;
             }
             if (!(charsValue instanceof String chars)) {
-                throw new IllegalArgumentException("$trim.chars must evaluate to a string");
+                throw new IllegalArgumentException(operator + ".chars must evaluate to a string");
             }
             drop = codePoint -> containsCodePoint(chars, codePoint);
         }
-        return trimCodePoints(input, drop);
+        return trimCodePoints(input, drop, leading, trailing);
     }
 
     // The default trim set includes NUL and U+0085 and excludes several Unicode White_Space
     // characters (U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF).
-    private static boolean isDefaultTrimCodePoint(final int codePoint) {
+    static boolean isDefaultTrimCodePoint(final int codePoint) {
         return codePoint == 0x0000
                 || (codePoint >= 0x0009 && codePoint <= 0x000D)
                 || codePoint == 0x0020
@@ -1110,17 +1234,18 @@ final class AggregationExpressions {
         return false;
     }
 
-    private static String trimCodePoints(final String input, final IntPredicate drop) {
+    private static String trimCodePoints(
+            final String input, final IntPredicate drop, final boolean leading, final boolean trailing) {
         int start = 0;
         int end = input.length();
-        while (start < end) {
+        while (leading && start < end) {
             final int codePoint = input.codePointAt(start);
             if (!drop.test(codePoint)) {
                 break;
             }
             start += Character.charCount(codePoint);
         }
-        while (end > start) {
+        while (trailing && end > start) {
             final int codePoint = input.codePointBefore(end);
             if (!drop.test(codePoint)) {
                 break;
@@ -1130,7 +1255,7 @@ final class AggregationExpressions {
         return input.substring(start, end);
     }
 
-    private static Object soleExpression(final Object operand, final String operator) {
+    static Object soleExpression(final Object operand, final String operator) {
         if (operand instanceof List<?> list) {
             if (list.size() != 1) {
                 throw new IllegalArgumentException(operator + " takes exactly 1 arguments");
@@ -1140,7 +1265,7 @@ final class AggregationExpressions {
         return operand;
     }
 
-    private static String stringifyForCase(final Object value) {
+    static String stringifyForCase(final Object value) {
         if (value instanceof String text) {
             return text;
         }
@@ -1162,7 +1287,7 @@ final class AggregationExpressions {
         throw new IllegalArgumentException("can't convert from BSON type " + typeName(value) + " to String");
     }
 
-    private static String stringifyForToString(final Object value) {
+    static String stringifyForToString(final Object value) {
         if (value instanceof String text) {
             return text;
         }
@@ -1231,7 +1356,7 @@ final class AggregationExpressions {
                 + (absoluteExponent.length() < 2 ? "0" + absoluteExponent : absoluteExponent);
     }
 
-    private static int readNonNegativeInt(final Object value, final String label) {
+    static int readNonNegativeInt(final Object value, final String label) {
         if (!(value instanceof Number number) || !isIntegral(number)) {
             throw new IllegalArgumentException(label + " must be a non-negative integer");
         }
@@ -1247,7 +1372,7 @@ final class AggregationExpressions {
         return (int) exact;
     }
 
-    private static boolean isIntegral(final Number number) {
+    static boolean isIntegral(final Number number) {
         if (number instanceof Double doubleValue) {
             return Double.isFinite(doubleValue) && doubleValue == Math.rint(doubleValue);
         }
@@ -1267,7 +1392,7 @@ final class AggregationExpressions {
                 || number instanceof BigInteger;
     }
 
-    private static long integralLong(final Number number) {
+    static long integralLong(final Number number) {
         if (number instanceof BigDecimal decimal) {
             return decimal.longValueExact();
         }
