@@ -3,7 +3,10 @@ package org.jongodb.engine;
 import java.text.Collator;
 import java.util.Locale;
 import java.util.Set;
+import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
+import org.bson.BsonInt32;
+import org.bson.BsonString;
 import org.bson.BsonValue;
 import org.bson.Document;
 
@@ -11,6 +14,23 @@ public final class CollationSupport {
     private static final Set<String> SUPPORTED_OPTIONS = Set.of("locale", "strength", "caseLevel");
 
     private CollationSupport() {}
+
+    /** A collation with the server's defaults filled in, as {@code listIndexes} reports it. */
+    public static BsonDocument describe(final BsonDocument collation) {
+        final BsonDocument described = new BsonDocument()
+                .append("locale", collation.get("locale", new BsonString("simple")))
+                .append("caseLevel", BsonBoolean.FALSE)
+                .append("caseFirst", new BsonString("off"))
+                .append("strength", new BsonInt32(3))
+                .append("numericOrdering", BsonBoolean.FALSE)
+                .append("alternate", new BsonString("non-ignorable"))
+                .append("maxVariable", new BsonString("punct"))
+                .append("normalization", BsonBoolean.FALSE)
+                .append("backwards", BsonBoolean.FALSE)
+                .append("version", new BsonString("57.1"));
+        described.putAll(collation);
+        return described;
+    }
 
     public static boolean isSupportedOption(final String optionName) {
         return SUPPORTED_OPTIONS.contains(optionName);

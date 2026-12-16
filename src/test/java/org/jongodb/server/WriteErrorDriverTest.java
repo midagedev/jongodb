@@ -1,0 +1,127 @@
+package org.jongodb.server;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import com.mongodb.MongoBulkWriteException;
+import com.mongodb.MongoCommandException;
+import com.mongodb.MongoWriteException;
+import com.mongodb.client.MongoClient;
+import com.mongodb.client.MongoClients;
+import com.mongodb.client.MongoCollection;
+import com.mongodb.client.model.BulkWriteOptions;
+import com.mongodb.client.model.DeleteOneModel;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.UpdateOneModel;
+import com.mongodb.client.model.UpdateOptions;
+import com.mongodb.client.model.Updates;
+import java.util.List;
+import org.bson.Document;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** Failures of single statements must reach applications as the exception types a real server causes. */
+class WriteErrorDriverTest {
+    private TcpMongoServer server;
+    private MongoClient client;
+    private MongoCollection<Document> users;
+
+    @BeforeEach
+    void start() {
+        server = TcpMongoServer.inMemory();
+        server.start();
+        client = MongoClients.create(server.connectionString("app"));
+        users = client.getDatabase("app").getCollection("users");
+        users.createIndex(new Document("email", 1), new IndexOptions().unique(true));
+        users.insertMany(List.of(
+                new Document("_id", 1).append("email", "a").append("n", 1),
+                new Document("_id", 2).append("email", "b").append("n", "text")));
+    }
+
+    @AfterEach
+    void stop() {
+        client.close();
+        server.close();
+    }
+
+    @Test
+    void duplicateKeyInUpdateUpsertAndReplaceIsAWriteException() {
+        final Document duplicate = new Document("$set", new Document("email", "a"));
+        assertEquals(11000, writeErrorCode(() -> users.updateOne(Filters.eq(2), duplicate)));
+        assertEquals(
+                11000, writeErrorCode(() -> users.updateOne(Filters.eq(3), duplicate, new UpdateOptions().upsert(true))));
+        assertEquals(11000, writeErrorCode(() -> users.replaceOne(Filters.eq(2), new Document("email", "a"))));
+        // findAndModify reports a command error on the server too.
+        assertEquals(
+                11000,
+                assertThrows(MongoCommandException.class, () -> users.findOneAndUpdate(Filters.eq(2), duplicate))
+                        .getErrorCode());
+    }
+
+    @Test
+    void malformedFilterInUpdateAndDeleteIsAWriteException() {
+        final Document malformed = new Document("$bad", 1);
+        assertEquals(2, writeErrorCode(() -> users.updateOne(malformed, Updates.set("n", 1))));
+        assertEquals(2, writeErrorCode(() -> users.deleteOne(malformed)));
+        assertEquals(2, users.countDocuments());
+    }
+
+    @Test
+    void bulkWriteKeepsCountsAndHonoursOrdered() {
+        final List<UpdateOneModel<Document>> updates = List.of(
+                new UpdateOneModel<>(Filters.eq(1), Updates.set("m", 1)),
+                new UpdateOneModel<>(Filters.eq(2), Updates.set("email", "a")),
+                new UpdateOneModel<>(Filters.eq(2), Updates.set("m", 1)));
+
+        final MongoBulkWriteException ordered =
+                assertThrows(MongoBulkWriteException.class, () -> users.bulkWrite(updates));
+        assertEquals(1, ordered.getWriteResult().getModifiedCount());
+        assertEquals(1, ordered.getWriteErrors().get(0).getIndex());
+
+        final MongoBulkWriteException unordered = assertThrows(
+                MongoBulkWriteException.class,
+                () -> users.bulkWrite(updates, new BulkWriteOptions().ordered(false)));
+        assertEquals(2, unordered.getWriteResult().getMatchedCount());
+        assertEquals(1, users.find(Filters.eq(2)).first().getInteger("m"));
+
+        final MongoBulkWriteException deletes = assertThrows(
+                MongoBulkWriteException.class,
+                () -> users.bulkWrite(
+                        List.of(
+                                new DeleteOneModel<>(new Document("$bad", 1)),
+                                new DeleteOneModel<>(Filters.eq(1))),
+                        new BulkWriteOptions().ordered(false)));
+        assertEquals(1, deletes.getWriteResult().getDeletedCount());
+    }
+
+    @Test
+    void invalidIdTypesAreRejected() {
+        assertEquals(53, writeErrorCode(() -> users.insertOne(new Document("_id", List.of(1)).append("email", "x"))));
+        assertEquals(
+                52, writeErrorCode(() -> users.insertOne(new Document("_id", new Document("$a", 1)).append("email", "x"))));
+    }
+
+    @Test
+    void indexListingHasTheServerShape() {
+        users.createIndex(
+                new Document("at", 1), new IndexOptions().expireAfter(60L, java.util.concurrent.TimeUnit.SECONDS));
+        final List<Document> indexes = users.listIndexes().into(new java.util.ArrayList<>());
+
+        assertEquals(new Document("v", 2).append("key", new Document("_id", 1)).append("name", "_id_"), indexes.get(0));
+        assertEquals(60, indexes.get(2).get("expireAfterSeconds"));
+        assertEquals(
+                26,
+                assertThrows(
+                                MongoCommandException.class,
+                                () -> client.getDatabase("app").runCommand(new Document("listIndexes", "missing")))
+                        .getErrorCode());
+        client.getDatabase("app").getCollection("missing").drop();
+        client.getDatabase("app").createCollection("users");
+    }
+
+    private static int writeErrorCode(final org.junit.jupiter.api.function.Executable operation) {
+        return assertThrows(MongoWriteException.class, operation).getError().getCode();
+    }
+}

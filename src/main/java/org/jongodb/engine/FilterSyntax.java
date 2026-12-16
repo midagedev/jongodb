@@ -46,20 +46,20 @@ final class FilterSyntax {
     private void requireSupportedTopLevel(
             final String operator, final Object operand, final boolean element) {
         if (element && "$expr".equals(operator)) {
-            throw InvalidQueryException.badValue("$expr can only be applied to the top-level document");
+            throw ServerErrorException.badValue("$expr can only be applied to the top-level document");
         }
         switch (operator) {
             case "$comment", "$alwaysTrue", "$alwaysFalse" -> {}
             case "$and", "$or", "$nor" -> {
                 if (!(operand instanceof List<?> clauses)) {
-                    throw InvalidQueryException.badValue(operator + " must be an array");
+                    throw ServerErrorException.badValue(operator + " must be an array");
                 }
                 if (clauses.isEmpty()) {
-                    throw InvalidQueryException.badValue("$and/$or/$nor must be a nonempty array");
+                    throw ServerErrorException.badValue("$and/$or/$nor must be a nonempty array");
                 }
                 for (final Object clause : clauses) {
                     if (!(clause instanceof Document document)) {
-                        throw InvalidQueryException.badValue("$or/$and/$nor entries need to be full objects");
+                        throw ServerErrorException.badValue("$or/$and/$nor entries need to be full objects");
                     }
                     requireSupported(document, element);
                 }
@@ -72,7 +72,7 @@ final class FilterSyntax {
             }
             case "$where", "$text" -> {
                 if (validator || element) {
-                    throw InvalidQueryException.badValue(operator + " is not allowed in this context");
+                    throw ServerErrorException.badValue(operator + " is not allowed in this context");
                 }
                 throw unsupported("query.top_level_operator." + operator, operator);
             }
@@ -82,9 +82,9 @@ final class FilterSyntax {
                 }
                 throw unsupported("query.top_level_operator." + operator, operator);
             }
-            case "$not" -> throw InvalidQueryException.badValue("unknown top level operator: $not. If you are trying"
+            case "$not" -> throw ServerErrorException.badValue("unknown top level operator: $not. If you are trying"
                     + " to negate an entire expression, use $nor.");
-            default -> throw InvalidQueryException.badValue("unknown top level operator: " + operator
+            default -> throw ServerErrorException.badValue("unknown top level operator: " + operator
                     + ". If you have a field name that starts with a '$' symbol, consider using $getField or $setField.");
         }
     }
@@ -104,12 +104,12 @@ final class FilterSyntax {
             switch (operator) {
                 case "$ne" -> {
                     if (operand instanceof BsonRegularExpression) {
-                        throw InvalidQueryException.badValue("Can't have regex as arg to $ne.");
+                        throw ServerErrorException.badValue("Can't have regex as arg to $ne.");
                     }
                 }
                 case "$gt", "$gte", "$lt", "$lte" -> {
                     if (operand instanceof BsonRegularExpression) {
-                        throw InvalidQueryException.badValue(
+                        throw ServerErrorException.badValue(
                                 "Can't have RegEx as arg to predicate over field '" + path + "'.");
                     }
                 }
@@ -120,8 +120,8 @@ final class FilterSyntax {
                 case "$size" -> {
                     try {
                         requireNonNegativeInteger("$size", operand);
-                    } catch (final InvalidQueryException exception) {
-                        throw InvalidQueryException.badValue("Failed to parse $size. " + exception.getMessage());
+                    } catch (final ServerErrorException exception) {
+                        throw ServerErrorException.badValue("Failed to parse $size. " + exception.getMessage());
                     }
                 }
                 case "$mod" -> requireModulo(operand);
@@ -129,7 +129,7 @@ final class FilterSyntax {
                 case "$regex" -> requireRegex(operand, operators.get("$options"));
                 case "$options" -> {
                     if (!operators.containsKey("$regex")) {
-                        throw InvalidQueryException.badValue("$options needs a $regex");
+                        throw ServerErrorException.badValue("$options needs a $regex");
                     }
                 }
                 case "$elemMatch" -> requireElemMatch(path, operand);
@@ -138,7 +138,7 @@ final class FilterSyntax {
                     if (UNSUPPORTED_FIELD_OPERATORS.contains(operator)) {
                         throw unsupported("query.field_operator." + operator, operator);
                     }
-                    throw InvalidQueryException.badValue("unknown operator: " + operator);
+                    throw ServerErrorException.badValue("unknown operator: " + operator);
                 }
             }
         }
@@ -146,11 +146,11 @@ final class FilterSyntax {
 
     private static void requireMembers(final String operator, final Object operand) {
         if (!(operand instanceof List<?> members)) {
-            throw InvalidQueryException.badValue(operator + " needs an array");
+            throw ServerErrorException.badValue(operator + " needs an array");
         }
         for (final Object member : members) {
             if (QueryMatcher.isOperatorDocument(member)) {
-                throw InvalidQueryException.badValue("cannot nest $ under " + operator);
+                throw ServerErrorException.badValue("cannot nest $ under " + operator);
             }
             if (member instanceof BsonRegularExpression regex) {
                 compilePattern(regex.getPattern(), regex.getOptions());
@@ -160,7 +160,7 @@ final class FilterSyntax {
 
     private void requireAllOperand(final String path, final Object operand) {
         if (!(operand instanceof List<?> required)) {
-            throw InvalidQueryException.badValue("$all needs an array");
+            throw ServerErrorException.badValue("$all needs an array");
         }
         boolean elemMatch = false;
         boolean plain = false;
@@ -168,7 +168,7 @@ final class FilterSyntax {
             if (QueryMatcher.isOperatorDocument(item)) {
                 final Map<?, ?> operators = (Map<?, ?>) item;
                 if (!operators.containsKey("$elemMatch")) {
-                    throw InvalidQueryException.badValue("no $ expressions in $all");
+                    throw ServerErrorException.badValue("no $ expressions in $all");
                 }
                 elemMatch = true;
                 requireSupportedOperators(path, operators);
@@ -178,46 +178,46 @@ final class FilterSyntax {
             }
         }
         if (elemMatch && plain) {
-            throw InvalidQueryException.badValue("$all/$elemMatch has to be consistent");
+            throw ServerErrorException.badValue("$all/$elemMatch has to be consistent");
         }
     }
 
     private static void requireTypes(final String path, final Object operand) {
         final List<?> types = operand instanceof List<?> list ? list : java.util.Collections.singletonList(operand);
         if (types.isEmpty()) {
-            throw InvalidQueryException.failedToParse(path + " must match at least one type");
+            throw ServerErrorException.failedToParse(path + " must match at least one type");
         }
         for (final Object type : types) {
             if (type instanceof String alias) {
                 if (!BsonTypeNames.isAlias(alias)) {
-                    throw InvalidQueryException.badValue("Unknown type name alias: " + alias);
+                    throw ServerErrorException.badValue("Unknown type name alias: " + alias);
                 }
             } else if (type instanceof Number code) {
                 if (code.doubleValue() != code.intValue() || !BsonTypeNames.isCode(code.intValue())) {
-                    throw InvalidQueryException.badValue("Invalid numerical type code: " + code);
+                    throw ServerErrorException.badValue("Invalid numerical type code: " + code);
                 }
             } else {
-                throw InvalidQueryException.typeMismatch("type must be represented as a number or a string");
+                throw ServerErrorException.typeMismatch("type must be represented as a number or a string");
             }
         }
     }
 
     private static void requireModulo(final Object operand) {
         if (!(operand instanceof List<?> parts)) {
-            throw InvalidQueryException.badValue("malformed mod, needs to be an array");
+            throw ServerErrorException.badValue("malformed mod, needs to be an array");
         }
         if (parts.size() != 2) {
-            throw InvalidQueryException.badValue(
+            throw ServerErrorException.badValue(
                     "malformed mod, " + (parts.size() < 2 ? "not enough" : "too many") + " elements");
         }
         if (!(parts.get(0) instanceof Number divisor)) {
-            throw InvalidQueryException.badValue("malformed mod, divisor not a number");
+            throw ServerErrorException.badValue("malformed mod, divisor not a number");
         }
         if (!(parts.get(1) instanceof Number)) {
-            throw InvalidQueryException.badValue("malformed mod, remainder not a number");
+            throw ServerErrorException.badValue("malformed mod, remainder not a number");
         }
         if (divisor.longValue() == 0) {
-            throw InvalidQueryException.badValue("divisor cannot be 0");
+            throw ServerErrorException.badValue("divisor cannot be 0");
         }
     }
 
@@ -228,32 +228,32 @@ final class FilterSyntax {
             for (final Object position : positions) {
                 try {
                     requireNonNegativeInteger("bit position", position);
-                } catch (final InvalidQueryException exception) {
-                    throw InvalidQueryException.badValue("Failed to parse bit position. " + exception.getMessage());
+                } catch (final ServerErrorException exception) {
+                    throw ServerErrorException.badValue("Failed to parse bit position. " + exception.getMessage());
                 }
             }
         } else if (!(operand instanceof org.bson.types.Binary)) {
-            throw InvalidQueryException.badValue(path + " takes an Array, a number, or a BinData but received: "
+            throw ServerErrorException.badValue(path + " takes an Array, a number, or a BinData but received: "
                     + operator + ": " + literal(operand));
         }
     }
 
     private static void requireRegex(final Object operand, final Object options) {
         if (options != null && !(options instanceof String)) {
-            throw InvalidQueryException.badValue("$options has to be a string");
+            throw ServerErrorException.badValue("$options has to be a string");
         }
         if (operand instanceof BsonRegularExpression regex) {
             compilePattern(regex.getPattern(), options == null ? regex.getOptions() : (String) options);
         } else if (operand instanceof String expression) {
             compilePattern(expression, options == null ? "" : (String) options);
         } else {
-            throw InvalidQueryException.badValue("$regex has to be a string");
+            throw ServerErrorException.badValue("$regex has to be a string");
         }
     }
 
     private void requireElemMatch(final String path, final Object operand) {
         if (!(operand instanceof Document criteria)) {
-            throw InvalidQueryException.badValue("$elemMatch needs an Object");
+            throw ServerErrorException.badValue("$elemMatch needs an Object");
         }
         if (QueryMatcher.isValueCriteria(criteria)) {
             requireSupportedOperators(path, criteria);
@@ -266,9 +266,9 @@ final class FilterSyntax {
         if (operand instanceof BsonRegularExpression regex) {
             compilePattern(regex.getPattern(), regex.getOptions());
         } else if (!(operand instanceof Map<?, ?> operators)) {
-            throw InvalidQueryException.badValue("$not needs a regex or a document");
+            throw ServerErrorException.badValue("$not needs a regex or a document");
         } else if (operators.isEmpty()) {
-            throw InvalidQueryException.badValue("$not cannot be empty");
+            throw ServerErrorException.badValue("$not cannot be empty");
         } else {
             requireSupportedOperators(path, operators);
         }
@@ -286,7 +286,7 @@ final class FilterSyntax {
             for (final Map.Entry<?, ?> field : fields.entrySet()) {
                 final String name = (String) field.getKey();
                 if (name.startsWith("$") && fields.size() > 1) {
-                    throw InvalidQueryException.location(
+                    throw ServerErrorException.location(
                             15983, "An object representing an expression must have exactly one field: " + literal(fields));
                 }
                 if ("$rand".equals(name)) {
@@ -309,10 +309,10 @@ final class FilterSyntax {
             final String message = String.valueOf(exception.getMessage());
             // Nested operators may legitimately refer to variables bound by an enclosing $let or $map.
             if (root && message.startsWith("Use of undefined variable")) {
-                throw InvalidQueryException.location(17276, message);
+                throw ServerErrorException.location(17276, message);
             }
             if (message.contains(" requires exactly ") && message.endsWith(" arguments")) {
-                throw InvalidQueryException.location(16020, message);
+                throw ServerErrorException.location(16020, message);
             }
         }
     }
@@ -322,7 +322,7 @@ final class FilterSyntax {
         try {
             flags = QueryMatcher.parseRegexFlags(options);
         } catch (final IllegalArgumentException exception) {
-            throw InvalidQueryException.location(51108, " invalid flag in regex options: " + options);
+            throw ServerErrorException.location(51108, " invalid flag in regex options: " + options);
         }
         if (expression.contains("[:")) {
             // Java reads a POSIX class such as [[:alpha:]] as a plain set of characters.
@@ -331,7 +331,7 @@ final class FilterSyntax {
         try {
             return Pattern.compile(expression, flags);
         } catch (final PatternSyntaxException exception) {
-            throw InvalidQueryException.location(
+            throw ServerErrorException.location(
                     51091, "Regular expression is invalid: " + exception.getDescription());
         }
     }
@@ -339,28 +339,28 @@ final class FilterSyntax {
     static Pattern compilePropertyPattern(final String expression) {
         try {
             return compilePattern(expression, "");
-        } catch (final InvalidQueryException exception) {
-            throw InvalidQueryException.badValue(exception.getMessage());
+        } catch (final ServerErrorException exception) {
+            throw ServerErrorException.badValue(exception.getMessage());
         }
     }
 
     static long requireNonNegativeInteger(final String keyword, final Object operand) {
         final String location = keyword + ": " + literal(operand);
         if (!(operand instanceof Number number)) {
-            throw InvalidQueryException.failedToParse("Expected a number in: " + location);
+            throw ServerErrorException.failedToParse("Expected a number in: " + location);
         }
         if (!BsonNumbers.isFinite(number)) {
-            throw InvalidQueryException.failedToParse("Expected an integer: " + location);
+            throw ServerErrorException.failedToParse("Expected an integer: " + location);
         }
         final java.math.BigDecimal exact = BsonNumbers.toBigDecimal(number);
         if (exact.stripTrailingZeros().scale() > 0) {
-            throw InvalidQueryException.failedToParse("Expected an integer: " + location);
+            throw ServerErrorException.failedToParse("Expected an integer: " + location);
         }
         if (exact.signum() < 0) {
-            throw InvalidQueryException.failedToParse("Expected a non-negative number in: " + location);
+            throw ServerErrorException.failedToParse("Expected a non-negative number in: " + location);
         }
         if (exact.compareTo(java.math.BigDecimal.valueOf(Long.MAX_VALUE)) > 0) {
-            throw InvalidQueryException.failedToParse("Cannot represent as a 64-bit integer: " + location);
+            throw ServerErrorException.failedToParse("Cannot represent as a 64-bit integer: " + location);
         }
         return exact.longValue();
     }
@@ -372,8 +372,8 @@ final class FilterSyntax {
         return value instanceof String text ? '"' + text + '"' : String.valueOf(value);
     }
 
-    private static InvalidQueryException randomNotAllowed() {
-        return InvalidQueryException.location(3040500, "$rand not allowed inside collection validators");
+    private static ServerErrorException randomNotAllowed() {
+        return ServerErrorException.location(3040500, "$rand not allowed inside collection validators");
     }
 
     private static UnsupportedFeatureException unsupported(final String feature, final String description) {

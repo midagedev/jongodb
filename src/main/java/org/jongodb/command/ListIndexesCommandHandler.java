@@ -10,6 +10,7 @@ import org.bson.BsonInt32;
 import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.BsonValue;
+import org.jongodb.engine.CollationSupport;
 
 public final class ListIndexesCommandHandler implements CommandHandler {
     private final CommandStore store;
@@ -49,13 +50,17 @@ public final class ListIndexesCommandHandler implements CommandHandler {
 
         final String namespace = database + "." + collection;
         final List<BsonDocument> indexDocuments = new ArrayList<>();
-        for (final CommandStore.IndexMetadata index : store.listIndexes(database, collection)) {
+        final List<CommandStore.IndexMetadata> indexes = store.listIndexes(database, collection);
+        if (indexes.isEmpty()) {
+            return CommandErrors.error("ns does not exist: " + namespace, 26, "NamespaceNotFound");
+        }
+        for (final CommandStore.IndexMetadata index : indexes) {
             final BsonDocument metadata = new BsonDocument()
                     .append("v", new BsonInt32(2))
                     .append("key", index.key().clone())
-                    .append("name", new BsonString(index.name()))
-                    .append("ns", new BsonString(namespace));
-            if (index.unique()) {
+                    .append("name", new BsonString(index.name()));
+            // The _id index is always unique; the server does not say so here.
+            if (index.unique() && !"_id_".equals(index.name())) {
                 metadata.append("unique", BsonBoolean.TRUE);
             }
             if (index.sparse()) {
@@ -65,10 +70,12 @@ public final class ListIndexesCommandHandler implements CommandHandler {
                 metadata.append("partialFilterExpression", index.partialFilterExpression().clone());
             }
             if (index.collation() != null) {
-                metadata.append("collation", index.collation().clone());
+                metadata.append("collation", CollationSupport.describe(index.collation()));
             }
             if (index.expireAfterSeconds() != null) {
-                metadata.append("expireAfterSeconds", new BsonInt64(index.expireAfterSeconds()));
+                metadata.append("expireAfterSeconds", index.expireAfterSeconds() <= Integer.MAX_VALUE
+                        ? new BsonInt32(index.expireAfterSeconds().intValue())
+                        : new BsonInt64(index.expireAfterSeconds()));
             }
             indexDocuments.add(metadata);
         }

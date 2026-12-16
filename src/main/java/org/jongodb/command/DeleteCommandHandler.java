@@ -45,7 +45,7 @@ public final class DeleteCommandHandler implements CommandHandler {
 
         final BsonArray deletesArray = deletesValue.asArray();
         if (deletesArray.isEmpty()) {
-            return CommandErrors.badValue("deletes must not be empty");
+            return CommandErrors.invalidLength("Write batch sizes must be between 1 and 100000. Got 0 operations.");
         }
 
         final List<CommandStore.DeleteRequest> deletes = new ArrayList<>(deletesArray.size());
@@ -80,21 +80,33 @@ public final class DeleteCommandHandler implements CommandHandler {
             }
 
             if (limit != 0 && limit != 1) {
-                return CommandErrors.badValue("limit must be 0 or 1");
+                return CommandErrors.failedToParse(
+                        "The limit field in delete objects must be 0 or 1. Got " + limit);
             }
 
             deletes.add(new CommandStore.DeleteRequest(query, limit));
         }
 
-        final int deletedCount;
-        try {
-            deletedCount = store.delete(database, collection, List.copyOf(deletes));
-        } catch (final IllegalArgumentException exception) {
-            return CommandExceptionMapper.fromIllegalArgument(exception);
+        final boolean ordered = !command.containsKey("ordered") || command.getBoolean("ordered").getValue();
+        int deletedCount = 0;
+        final BsonArray writeErrors = new BsonArray();
+        for (int index = 0; index < deletes.size() && (writeErrors.isEmpty() || !ordered); index++) {
+            try {
+                deletedCount += store.delete(database, collection, List.of(deletes.get(index)));
+            } catch (final RuntimeException exception) {
+                final BsonDocument error = CommandExceptionMapper.fromWriteFailure(exception);
+                if (CommandErrors.isUnsupported(error)) {
+                    return error;
+                }
+                writeErrors.add(CommandErrors.writeError(index, error));
+            }
         }
-        return new BsonDocument()
-                .append("n", new BsonInt32(deletedCount))
-                .append("ok", new BsonDouble(1.0));
+
+        final BsonDocument response = new BsonDocument().append("n", new BsonInt32(deletedCount));
+        if (!writeErrors.isEmpty()) {
+            response.append("writeErrors", writeErrors);
+        }
+        return response.append("ok", new BsonDouble(1.0));
     }
 
     private static Integer readLimit(final BsonValue limitValue) {

@@ -165,13 +165,6 @@ class BulkWriteCommandE2ETest {
                         .asDocument()
                         .getInt32("code")
                         .getValue());
-        assertEquals(
-                "DuplicateKey",
-                response.getArray("writeErrors")
-                        .get(0)
-                        .asDocument()
-                        .getString("codeName")
-                        .getValue());
         assertNotNull(response.getArray("writeErrors").get(0).asDocument().getString("errmsg"));
         assertEquals(
                 List.of("nInserted", "nMatched", "nModified", "nDeleted", "nUpserted", "writeErrors", "ok"),

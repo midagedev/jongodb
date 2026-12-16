@@ -1683,7 +1683,7 @@ class UnifiedSpecImporterTest {
         final ScenarioOutcome outcome = backend.execute(scenario);
         assertTrue(outcome.success(), outcome.errorMessage().orElse("expected success"));
         final Map<String, Object> countResult = outcome.commandResults().get(1);
-        assertEquals(1L, ((Number) countResult.get("count")).longValue());
+        assertEquals(1L, ((Number) countResult.get("n")).longValue());
     }
 
     @Test
@@ -1727,7 +1727,6 @@ class UnifiedSpecImporterTest {
 
         final Map<String, Object> countResult = outcome.commandResults().get(1);
         assertEquals(1L, ((Number) countResult.get("n")).longValue());
-        assertEquals(1L, ((Number) countResult.get("count")).longValue());
         final Map<String, Object> pingResult = outcome.commandResults().get(2);
         assertEquals(1.0, ((Number) pingResult.get("ok")).doubleValue());
     }
@@ -2143,7 +2142,6 @@ class UnifiedSpecImporterTest {
 
         final Map<String, Object> countResult = outcome.commandResults().get(1);
         assertEquals(1L, ((Number) countResult.get("n")).longValue());
-        assertEquals(1L, ((Number) countResult.get("count")).longValue());
     }
 
     @Test
@@ -2419,7 +2417,6 @@ class UnifiedSpecImporterTest {
         assertTrue(outcome.success(), outcome.errorMessage().orElse("expected success"));
         final Map<String, Object> countResult = outcome.commandResults().get(2);
         assertEquals(2L, ((Number) countResult.get("n")).longValue());
-        assertEquals(2L, ((Number) countResult.get("count")).longValue());
     }
 
     @Test
@@ -2495,7 +2492,6 @@ class UnifiedSpecImporterTest {
         assertTrue(outcome.success(), outcome.errorMessage().orElse("expected success"));
         final Map<String, Object> countResult = outcome.commandResults().get(1);
         assertEquals(2L, ((Number) countResult.get("n")).longValue());
-        assertEquals(2L, ((Number) countResult.get("count")).longValue());
     }
 
     @Test
@@ -2540,7 +2536,6 @@ class UnifiedSpecImporterTest {
 
         final Map<String, Object> countResult = outcome.commandResults().get(1);
         assertEquals(1L, ((Number) countResult.get("n")).longValue());
-        assertEquals(1L, ((Number) countResult.get("count")).longValue());
     }
 
     @Test
@@ -2591,7 +2586,6 @@ class UnifiedSpecImporterTest {
 
         final Map<String, Object> countResult = outcome.commandResults().get(2);
         assertEquals(61L, ((Number) countResult.get("n")).longValue());
-        assertEquals(61L, ((Number) countResult.get("count")).longValue());
     }
 
     @Test
@@ -2642,7 +2636,6 @@ class UnifiedSpecImporterTest {
 
         final Map<String, Object> countResult = outcome.commandResults().get(2);
         assertEquals(1L, ((Number) countResult.get("n")).longValue());
-        assertEquals(1L, ((Number) countResult.get("count")).longValue());
     }
 
     @Test

@@ -90,7 +90,6 @@ public final class CountDocumentsCommandHandler implements CommandHandler {
 
         return new BsonDocument()
                 .append("n", new BsonInt64(count))
-                .append("count", new BsonInt64(count))
                 .append("ok", new BsonDouble(1.0));
     }
 

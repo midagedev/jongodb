@@ -108,7 +108,6 @@ final class TcpMongoServerTest {
                 final BsonDocument responseDoc = decodeReplyDocument(response);
                 assertEquals(1.0, responseDoc.getNumber("ok").doubleValue(), 0.0);
                 assertEquals(1L, responseDoc.getInt64("n").getValue());
-                assertEquals(1L, responseDoc.getInt64("count").getValue());
             }
         }
     }

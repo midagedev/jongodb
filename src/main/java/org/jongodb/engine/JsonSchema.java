@@ -42,7 +42,7 @@ final class JsonSchema {
 
     static JsonSchema parse(final Object rawSchema) {
         if (!(rawSchema instanceof Map<?, ?> schema)) {
-            throw InvalidQueryException.typeMismatch("$jsonSchema must be an object");
+            throw ServerErrorException.typeMismatch("$jsonSchema must be an object");
         }
         return parse(schema);
     }
@@ -109,19 +109,19 @@ final class JsonSchema {
             return;
         }
         if (KEYWORDS_REJECTED_BY_SERVER.contains(keyword)) {
-            throw InvalidQueryException.failedToParse(
+            throw ServerErrorException.failedToParse(
                     "$jsonSchema keyword '" + keyword + "' is not currently supported");
         }
         if ("encrypt".equals(keyword) || "encryptMetadata".equals(keyword)) {
             throw new UnsupportedFeatureException(
                     "query.jsonSchema." + keyword, "unsupported $jsonSchema keyword: " + keyword);
         }
-        throw InvalidQueryException.failedToParse("Unknown $jsonSchema keyword: " + keyword);
+        throw ServerErrorException.failedToParse("Unknown $jsonSchema keyword: " + keyword);
     }
 
     private void addTypeRules(final Map<?, ?> schema) {
         if (schema.containsKey("type") && schema.containsKey("bsonType")) {
-            throw InvalidQueryException.failedToParse(
+            throw ServerErrorException.failedToParse(
                     "Cannot specify both $jsonSchema keywords 'type' and 'bsonType'");
         }
         for (final String keyword : List.of("type", "bsonType")) {
@@ -132,15 +132,15 @@ final class JsonSchema {
             final List<String> aliases = new ArrayList<>();
             for (final String name : typeNames(keyword, operand)) {
                 if ("type".equals(keyword) && "integer".equals(name)) {
-                    throw InvalidQueryException.failedToParse(
+                    throw ServerErrorException.failedToParse(
                             "$jsonSchema type 'integer' is not currently supported.");
                 }
                 final String alias = "type".equals(keyword) ? JSON_TYPES.get(name) : name;
                 if (alias == null || !BsonTypeNames.isAlias(alias)) {
-                    throw InvalidQueryException.badValue("Unknown type name alias: " + name);
+                    throw ServerErrorException.badValue("Unknown type name alias: " + name);
                 }
                 if (aliases.contains(alias)) {
-                    throw InvalidQueryException.failedToParse(
+                    throw ServerErrorException.failedToParse(
                             "$jsonSchema keyword '" + keyword + "' has duplicate value: " + name);
                 }
                 aliases.add(alias);
@@ -157,7 +157,7 @@ final class JsonSchema {
         if (schema.containsKey("enum")) {
             final List<?> allowed = requireNonEmptyArray(schema, "enum");
             if (!unique(allowed)) {
-                throw InvalidQueryException.failedToParse(
+                throw ServerErrorException.failedToParse(
                         "$jsonSchema keyword 'enum' array cannot contain duplicate values.");
             }
             rules.add(new Rule("enum", allowed, value -> {
@@ -176,17 +176,17 @@ final class JsonSchema {
             return List.of(name);
         }
         if (!(operand instanceof List<?> names)) {
-            throw InvalidQueryException.typeMismatch(
+            throw ServerErrorException.typeMismatch(
                     "$jsonSchema keyword '" + keyword + "' must be either a string or an array of strings");
         }
         if (names.isEmpty()) {
-            throw InvalidQueryException.failedToParse(
+            throw ServerErrorException.failedToParse(
                     "$jsonSchema keyword '" + keyword + "' must name at least one type");
         }
         final List<String> typed = new ArrayList<>(names.size());
         for (final Object name : names) {
             if (!(name instanceof String text)) {
-                throw InvalidQueryException.typeMismatch(
+                throw ServerErrorException.typeMismatch(
                         "$jsonSchema keyword '" + keyword + "' array elements must be strings");
             }
             typed.add(text);
@@ -202,7 +202,7 @@ final class JsonSchema {
             return;
         }
         if (!BsonNumbers.isFinite(divisor) || BsonNumbers.toBigDecimal(divisor).signum() <= 0) {
-            throw InvalidQueryException.failedToParse(
+            throw ServerErrorException.failedToParse(
                     "$jsonSchema keyword 'multipleOf' must have a positive value");
         }
         // Doubles count as decimals of 15 digits, so 0.3 is a multiple of 0.1.
@@ -225,7 +225,7 @@ final class JsonSchema {
         final Boolean exclusive = optionalBoolean(schema, exclusiveKeyword);
         if (bound == null) {
             if (exclusive != null) {
-                throw InvalidQueryException.failedToParse("$jsonSchema keyword '" + keyword
+                throw ServerErrorException.failedToParse("$jsonSchema keyword '" + keyword
                         + "' must be a present if " + exclusiveKeyword + " is present");
             }
             return;
@@ -279,13 +279,13 @@ final class JsonSchema {
             return;
         }
         if (!(items instanceof List<?> rawPositional)) {
-            throw InvalidQueryException.typeMismatch("$jsonSchema keyword 'items' must be an array or an object, not "
+            throw ServerErrorException.typeMismatch("$jsonSchema keyword 'items' must be an array or an object, not "
                     + BsonTypeNames.nameOf(items));
         }
         final List<JsonSchema> positional = new ArrayList<>(rawPositional.size());
         for (final Object item : rawPositional) {
             if (!(item instanceof Map<?, ?> itemSchema)) {
-                throw InvalidQueryException.typeMismatch("$jsonSchema keyword 'items' requires that each element of the"
+                throw ServerErrorException.typeMismatch("$jsonSchema keyword 'items' requires that each element of the"
                         + " array is an object, but found a " + BsonTypeNames.nameOf(item));
             }
             positional.add(parse(itemSchema));
@@ -318,7 +318,7 @@ final class JsonSchema {
         if (operand instanceof Map<?, ?> itemSchema) {
             return parse(itemSchema)::matches;
         }
-        throw InvalidQueryException.typeMismatch("$jsonSchema keyword 'additionalItems' must be either an object or a"
+        throw ServerErrorException.typeMismatch("$jsonSchema keyword 'additionalItems' must be either an object or a"
                 + " boolean, but got a " + BsonTypeNames.nameOf(operand));
     }
 
@@ -385,7 +385,7 @@ final class JsonSchema {
         } else if (operand instanceof Map<?, ?> nested) {
             additional = parse(nested)::matches;
         } else {
-            throw InvalidQueryException.typeMismatch(
+            throw ServerErrorException.typeMismatch(
                     "$jsonSchema keyword 'additionalProperties' must be an object or a boolean");
         }
         rules.add(new Rule("additionalProperties", null, value -> {
@@ -417,7 +417,7 @@ final class JsonSchema {
                 final Set<String> names = dependentNames(name, rawNames);
                 dependencies.put(name, object -> object.keySet().containsAll(names));
             } else {
-                throw InvalidQueryException.typeMismatch("property '" + name
+                throw ServerErrorException.typeMismatch("property '" + name
                         + "' in $jsonSchema keyword 'dependencies' must be either an object or an array");
             }
         }
@@ -436,17 +436,17 @@ final class JsonSchema {
 
     private static Set<String> dependentNames(final String name, final List<?> rawNames) {
         if (rawNames.isEmpty()) {
-            throw InvalidQueryException.failedToParse(
+            throw ServerErrorException.failedToParse(
                     "property '" + name + "' in $jsonSchema keyword 'dependencies' cannot be an empty array");
         }
         final Set<String> names = new HashSet<>();
         for (final Object rawName : rawNames) {
             if (!(rawName instanceof String text)) {
-                throw InvalidQueryException.typeMismatch("array '" + name + "' in $jsonSchema keyword 'dependencies'"
+                throw ServerErrorException.typeMismatch("array '" + name + "' in $jsonSchema keyword 'dependencies'"
                         + " can only contain strings, but found element of type: " + BsonTypeNames.nameOf(rawName));
             }
             if (!names.add(text)) {
-                throw InvalidQueryException.failedToParse("array '" + name
+                throw ServerErrorException.failedToParse("array '" + name
                         + "' in $jsonSchema keyword 'dependencies' contains duplicate element: " + text);
             }
         }
@@ -459,16 +459,16 @@ final class JsonSchema {
                 continue;
             }
             if (!(schema.get(keyword) instanceof List<?> rawBranches)) {
-                throw InvalidQueryException.typeMismatch("$jsonSchema keyword '" + keyword + "' must be an array");
+                throw ServerErrorException.typeMismatch("$jsonSchema keyword '" + keyword + "' must be an array");
             }
             if (rawBranches.isEmpty()) {
-                throw InvalidQueryException.badValue(
+                throw ServerErrorException.badValue(
                         "$jsonSchema keyword '" + keyword + "' must be a non-empty array");
             }
             final List<JsonSchema> branches = new ArrayList<>(rawBranches.size());
             for (final Object rawBranch : rawBranches) {
                 if (!(rawBranch instanceof Map<?, ?> branch)) {
-                    throw InvalidQueryException.typeMismatch("$jsonSchema keyword '" + keyword
+                    throw ServerErrorException.typeMismatch("$jsonSchema keyword '" + keyword
                             + "' must be an array of objects, but found an element of type "
                             + BsonTypeNames.nameOf(rawBranch));
                 }
@@ -485,7 +485,7 @@ final class JsonSchema {
         }
         if (schema.containsKey("not")) {
             if (!(schema.get("not") instanceof Map<?, ?> nested)) {
-                throw InvalidQueryException.typeMismatch("$jsonSchema keyword 'not' must be an object, but found an"
+                throw ServerErrorException.typeMismatch("$jsonSchema keyword 'not' must be an object, but found an"
                         + " element of type " + BsonTypeNames.nameOf(schema.get("not")));
             }
             final JsonSchema negated = parse(nested);
@@ -516,7 +516,7 @@ final class JsonSchema {
         for (final Map.Entry<?, ?> entry : operand.entrySet()) {
             final String name = (String) entry.getKey();
             if (!(entry.getValue() instanceof Map<?, ?> schema)) {
-                throw InvalidQueryException.typeMismatch(notAnObjectMessage.apply(name));
+                throw ServerErrorException.typeMismatch(notAnObjectMessage.apply(name));
             }
             nested.put(name, parse(schema));
         }
@@ -527,16 +527,16 @@ final class JsonSchema {
         if (schema.get(keyword) instanceof Map<?, ?> object) {
             return object;
         }
-        throw InvalidQueryException.typeMismatch("$jsonSchema keyword '" + keyword + "' must be an object");
+        throw ServerErrorException.typeMismatch("$jsonSchema keyword '" + keyword + "' must be an object");
     }
 
     private static List<?> requireNonEmptyArray(final Map<?, ?> schema, final String keyword) {
         if (!(schema.get(keyword) instanceof List<?> array)) {
-            throw InvalidQueryException.typeMismatch("$jsonSchema keyword '" + keyword
+            throw ServerErrorException.typeMismatch("$jsonSchema keyword '" + keyword
                     + "' must be an array, but found an element of type " + BsonTypeNames.nameOf(schema.get(keyword)));
         }
         if (array.isEmpty()) {
-            throw InvalidQueryException.failedToParse(
+            throw ServerErrorException.failedToParse(
                     "$jsonSchema keyword '" + keyword + "' cannot be an empty array");
         }
         return array;
@@ -546,12 +546,12 @@ final class JsonSchema {
         final List<String> names = new ArrayList<>();
         for (final Object element : requireNonEmptyArray(schema, keyword)) {
             if (!(element instanceof String name)) {
-                throw InvalidQueryException.typeMismatch("$jsonSchema keyword '" + keyword
+                throw ServerErrorException.typeMismatch("$jsonSchema keyword '" + keyword
                         + "' must be an array of strings, but found an element of type: "
                         + BsonTypeNames.nameOf(element));
             }
             if (names.contains(name)) {
-                throw InvalidQueryException.failedToParse(
+                throw ServerErrorException.failedToParse(
                         "$jsonSchema keyword '" + keyword + "' array cannot contain duplicate values");
             }
             names.add(name);
@@ -566,7 +566,7 @@ final class JsonSchema {
         if (schema.get(keyword) instanceof Number number) {
             return number;
         }
-        throw InvalidQueryException.typeMismatch("$jsonSchema keyword '" + keyword + "' must be a number");
+        throw ServerErrorException.typeMismatch("$jsonSchema keyword '" + keyword + "' must be a number");
     }
 
     private static Boolean optionalBoolean(final Map<?, ?> schema, final String keyword) {
@@ -576,7 +576,7 @@ final class JsonSchema {
         if (schema.get(keyword) instanceof Boolean flag) {
             return flag;
         }
-        throw InvalidQueryException.typeMismatch("$jsonSchema keyword '" + keyword + "' must be a boolean");
+        throw ServerErrorException.typeMismatch("$jsonSchema keyword '" + keyword + "' must be a boolean");
     }
 
     private static String requireString(final Map<?, ?> schema, final String keyword) {
@@ -587,7 +587,7 @@ final class JsonSchema {
             return text;
         }
         final boolean annotation = "title".equals(keyword) || "description".equals(keyword);
-        throw InvalidQueryException.typeMismatch(
+        throw ServerErrorException.typeMismatch(
                 "$jsonSchema keyword '" + keyword + (annotation ? "' must be of type string" : "' must be a string"));
     }
 

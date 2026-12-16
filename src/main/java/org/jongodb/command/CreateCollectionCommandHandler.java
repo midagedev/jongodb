@@ -55,7 +55,10 @@ public final class CreateCollectionCommandHandler implements CommandHandler {
             return validation.error();
         }
         try {
-            if (!store.createCollection(database, collection, validation.options())) {
+            // Creating a collection again with the same options succeeds since MongoDB 7.0.
+            if (!store.createCollection(database, collection, validation.options())
+                    && !store.listCollections(database)
+                            .contains(new CommandStore.CollectionMetadata(collection, validation.options()))) {
                 return CommandErrors.namespaceExists("Collection already exists. NS: " + database + "." + collection);
             }
         } catch (final IllegalArgumentException exception) {

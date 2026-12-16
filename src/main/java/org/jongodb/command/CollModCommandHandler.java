@@ -5,7 +5,7 @@ import java.util.Set;
 import org.bson.BsonDocument;
 import org.bson.BsonInt64;
 import org.bson.BsonValue;
-import org.jongodb.engine.InvalidQueryException;
+import org.jongodb.engine.ServerErrorException;
 
 public final class CollModCommandHandler implements CommandHandler {
     /** Accepted and ignored: pre/post images are not modelled. */
@@ -104,7 +104,7 @@ public final class CollModCommandHandler implements CommandHandler {
             final Long newTtl) {
         try {
             store.modifyValidation(database, collection, validation);
-        } catch (final InvalidQueryException exception) {
+        } catch (final ServerErrorException exception) {
             return CommandErrors.error(
                     "Parsing of collection validator failed :: caused by :: " + exception.getMessage(),
                     exception.code(),
