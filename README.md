@@ -29,37 +29,95 @@ Measured against `mongo:7.0` on Testcontainers with the same test code ([details
 
 Ranges span a macOS laptop and a GitHub-hosted Linux runner. `jongodb` is slower than `mongod` on large collections; see the measurements for where.
 
-[Quick Start](#quick-start) · [Measurements](#jongodb-vs-mongodb-testcontainers-measured) · [Compatibility](#compatibility-snapshot) · [Limitations](#known-limitations) · [Docs](#documentation)
+[Quick Start](#quick-start) · [Why](#why-jongodb) · [Measurements](#jongodb-vs-mongodb-testcontainers-measured) · [When to use real MongoDB](#when-real-mongodb-is-the-right-backend) · [Compatibility](#compatibility-snapshot) · [Docs](#documentation)
 
-## Why This Project Exists
+## Quick Start
 
-Container-based integration tests are useful for production fidelity, but they are often slower and more environment-sensitive during day-to-day development.
+Add one test dependency:
 
-`jongodb` provides a different tradeoff:
-- faster local/CI test feedback
-- deterministic in-process behavior
-- explicit support boundary for unsupported MongoDB features
+```kotlin
+dependencies {
+    testImplementation("io.github.midagedev:jongodb:0.1.13")
+}
+```
 
-## Recommended Adoption Model
+```xml
+<dependency>
+  <groupId>io.github.midagedev</groupId>
+  <artifactId>jongodb</artifactId>
+  <version>0.1.13</version>
+  <scope>test</scope>
+</dependency>
+```
 
-Use two lanes instead of forcing one tool to satisfy every test:
+Annotate a Spring Boot test:
+
+```java
+@SpringBootTest
+@JongodbMongoTest
+class MyIntegrationTest {
+}
+```
+
+Run your tests as usual. No Docker, no image pull, no extra process: the backend starts inside the test JVM and `spring.data.mongodb.uri` points at it. Requires Java 17+.
+
+Already on Testcontainers? The change is the property source:
+
+```diff
+-@Container
+-static MongoDBContainer mongo = new MongoDBContainer("mongo:7");
+-
+ @DynamicPropertySource
+ static void mongoProps(DynamicPropertyRegistry registry) {
+-  registry.add("spring.data.mongodb.uri", mongo::getReplicaSetUrl);
++  JongodbMongoDynamicPropertySupport.register(registry);
+ }
+```
+
+<details>
+<summary><b>Other ways to wire it</b></summary>
+
+Initializer style:
+
+```java
+@SpringBootTest
+@ContextConfiguration(initializers = JongodbMongoInitializer.class)
+class MyIntegrationTest {
+}
+```
+
+Dynamic property style:
+
+```java
+@SpringBootTest
+class MyIntegrationTest {
+  @DynamicPropertySource
+  static void mongoProps(DynamicPropertyRegistry registry) {
+    JongodbMongoDynamicPropertySupport.register(registry);
+  }
+}
+```
+
+Shared server across contexts, fast reset between tests, and database naming are covered in `docs/SPRING_TESTING.md`.
+
+</details>
+
+## Why jongodb
+
+Container-based integration tests are useful for production fidelity, but they are slower to start and more environment-sensitive during day-to-day development. `jongodb` makes a different tradeoff for the tests you run all the time:
+- **nothing to start**: no Docker daemon, image, network, or port state to go wrong, locally or in CI
+- **fast feedback**: the backend is ready in a fraction of a second, so a single test run from the IDE is not dominated by setup
+- **ordinary Spring wiring**: one annotation, an initializer, or `@DynamicPropertySource`; your repositories, `MongoTemplate`, and transactions run unchanged
+- **honest boundaries**: unsupported operations fail explicitly (`NotImplemented`, `UnsupportedFeature`) instead of silently behaving differently, and the supported surface is documented in `docs/COMPATIBILITY.md`
+- **a real `mongodb://` endpoint**: the standalone launcher serves tools and non-JVM test runners
+
+It fits best for CRUD-heavy service tests, repository and template behaviour, and transaction flows inside one test JVM.
+
+The recommended setup is two lanes rather than one tool for every test:
 - default lane: `jongodb` for common CRUD, repository/template, and single-process transaction flows
 - fallback lane: Testcontainers or real `mongod` for unsupported features and deployment-level behavior
 
 This keeps the common suite fast without pretending partial compatibility is full parity.
-
-## Value for Spring Boot Test Suites
-
-Typical gains when replacing Testcontainers for supported scenarios:
-- lower startup overhead (no image pull/container bootstrap)
-- fewer environment-related flakes (Docker daemon/network/port state)
-- faster debug loops for service-level integration tests
-- simpler test infrastructure in CI and local dev
-
-This is most useful for:
-- CRUD-heavy service tests
-- repository/template behavior tests
-- transaction envelope flows in a single-process test runtime
 
 ## jongodb vs MongoDB Testcontainers, Measured
 
@@ -102,6 +160,9 @@ One test JVM runs all 40 tests (CRUD, derived queries, `MongoTemplate` updates, 
 | `mongod` container memory peak | none | 241 MiB | none | 253 MiB |
 | **Total peak memory (JVM + containers)** | **344 MiB** | 479 MiB | **338 MiB** | 579 MiB |
 
+<details>
+<summary><b>The same suite in 4 test JVMs at once</b></summary>
+
 The same suite in 4 JVMs at once, as with Gradle `maxParallelForks = 4`. Each Testcontainers JVM starts its own `mongod` and Ryuk:
 
 | | `jongodb` (macOS) | Testcontainers (macOS) | `jongodb` (Linux) | Testcontainers (Linux) |
@@ -112,11 +173,14 @@ The same suite in 4 JVMs at once, as with Gradle `maxParallelForks = 4`. Each Te
 | **Total peak memory (JVMs + containers)** | **1471 MiB** | 2091 MiB | **1303 MiB** | 2265 MiB |
 | Containers started | 0 | 8 | 0 | 8 |
 
+</details>
+
 ### Where the data lives
 
 `jongodb` keeps documents on the test JVM heap, so fixture size counts against `-Xmx`. Loading 20,000 order documents added 62 MiB of heap with `jongodb` and 28 MiB of container memory with `mongod`, on both machines. The whole 40-test suite, which inserts about 5,700 documents in total and deletes them between tests, left 11 MiB more live heap than the Testcontainers run.
 
-### Single-operation latency
+<details>
+<summary><b>Single-operation latency (p50 / p95)</b></summary>
 
 Official sync driver, one thread, 300 warm-up and 1,000 measured calls per operation, median of 5 JVM forks.
 
@@ -145,6 +209,8 @@ Official sync driver, one thread, 300 warm-up and 1,000 measured calls per opera
 | `deleteOne` | 4.34 ms / 6.50 ms | 796 µs / 2.18 ms | 2.61 ms / 3.47 ms | 1.01 ms / 1.69 ms |
 Results for 100 documents are in the recorded runs. `jongodb` does not use indexes to plan reads (`explain` reports `COLLSCAN`), so its read latency grows with collection size while an indexed `mongod` read stays flat.
 
+</details>
+
 ### What each one needs
 
 | | `jongodb` | MongoDB Testcontainers |
@@ -156,7 +222,8 @@ Results for 100 documents are in the recorded runs. `jongodb` does not use index
 | Feature fidelity vs real MongoDB | Partial by design | Full |
 | Determinism | High for supported feature paths | Good, but depends on container/runtime environment |
 
-### How it was measured
+<details>
+<summary><b>How it was measured, and how to reproduce it</b></summary>
 
 | | macOS laptop | GitHub-hosted Linux runner |
 | --- | --- | --- |
@@ -185,7 +252,10 @@ python3 run.py --backends jongodb   # no Docker needed
 
 Method details, the test suite, and what is deliberately not measured: `benchmarks/spring-mongo-comparison/README.md`. Recorded runs: `benchmarks/spring-mongo-comparison/results/`. The Linux run is produced by `.github/workflows/spring-mongo-benchmark.yml`.
 
-### A field data point
+</details>
+
+<details>
+<summary><b>A field data point from a production monorepo</b></summary>
 
 One production Spring Boot monorepo that adopted `jongodb` recorded its own numbers in February 2026 (Gradle `test` task wall time with a warm daemon; hardware not recorded):
 - 67 s before, 15 s after, for about 1,250 tests, in the change that removed Testcontainers (MongoDB and Redis) in favour of `jongodb` and an in-memory Redis mock
@@ -194,7 +264,9 @@ One production Spring Boot monorepo that adopted `jongodb` recorded its own numb
 
 This is an uncontrolled before/after from one team, quoted as recorded. The controlled numbers are the tables above.
 
-### When real MongoDB is the right backend
+</details>
+
+## When Real MongoDB Is the Right Backend
 
 Keep Testcontainers or a real `mongod` for tests where:
 - the collection is large (thousands of documents and up) or the test asserts on query plans, index usage, or performance
@@ -203,123 +275,7 @@ Keep Testcontainers or a real `mongod` for tests where:
 - the test exists to prove parity with the MongoDB version you run in production (`jongodb` reports itself as `8.0.0-jongodb`; it does not track server releases)
 - a result that differs from real MongoDB would be expensive to miss; `jongodb` rejects unsupported operations explicitly, but supported paths can still differ in ordering, error text, or edge cases
 
-Recommended strategy:
-- default profile: `jongodb`
-- high-fidelity profile: Testcontainers/real `mongod` for unsupported or deployment-level behavior
-
-## Why This Can Work As A Default Lane
-
-`jongodb` is optimized around test-suite ergonomics, not full database emulation:
-- direct Spring test wiring via annotation, initializer, or `@DynamicPropertySource`
-- explicit compatibility boundary documented in `docs/COMPATIBILITY.md`
-- deterministic unsupported-path signaling instead of silent behavioral drift
-- standalone launcher mode for tools that expect a `mongodb://` URI
-
-## When to Use / Not Use
-
-| Decision | Use when... |
-| --- | --- |
-| Use | You need fast deterministic integration tests with common MongoDB command paths |
-| Use | You want to remove container startup cost in routine CI/local runs |
-| Do not use | You require full MongoDB parity (replica set, distributed semantics, advanced unsupported operators) |
-| Do not use | Your test harness strictly depends on external `mongodb://` runtime behavior |
-
-## Quick Start
-
-### 1) Add dependency
-
-```kotlin
-dependencies {
-    testImplementation("io.github.midagedev:jongodb:<version>")
-}
-```
-
-Replace `<version>` with the latest published version from Maven Central.
-
-### 2) Spring Boot integration
-
-Single-hook annotation style:
-
-```java
-@SpringBootTest
-@JongodbMongoTest
-class MyIntegrationTest {
-}
-```
-
-Initializer style:
-
-```java
-@SpringBootTest
-@ContextConfiguration(initializers = JongodbMongoInitializer.class)
-class MyIntegrationTest {
-}
-```
-
-Dynamic property style:
-
-```java
-@SpringBootTest
-class MyIntegrationTest {
-  @DynamicPropertySource
-  static void mongoProps(DynamicPropertyRegistry registry) {
-    JongodbMongoDynamicPropertySupport.register(registry);
-  }
-}
-```
-
-### 3) Run tests
-
-```bash
-gradle test
-```
-
-Requirements:
-- Java 17+
-- Gradle 8+
-
-## Standalone TCP Launcher
-
-`jongodb` can run as a standalone TCP process and expose a standard `mongodb://` URI.
-
-For detailed launcher usage (Java/binary runtime selection and framework examples), see:
-- `packages/memory-server/README.md`
-
-## Node Adapter
-
-Node adapter package: `@jongodb/memory-server` (source under `packages/memory-server`).
-
-Current state:
-- framework-agnostic runtime helper (`./runtime`)
-- launcher modes: `auto` / `binary` / `java`
-- standalone launcher process management
-- optional single-node replica-set semantic profile (`topologyProfile=singleNodeReplicaSet`)
-- platform binary package targets: darwin-arm64, linux-x64-gnu, win32-x64
-- Jest/Vitest/Nest-Jest helpers
-- CI release workflow: `.github/workflows/npm-node-release.yml`
-
-Node runtime note:
-- default `auto` mode: binary first, then Java classpath fallback
-- Java runtime requires `classpath` option or `JONGODB_CLASSPATH`
-- detailed usage/examples: `packages/memory-server/README.md`
-- migration guide from `mongodb-memory-server`: `docs/NODE_MIGRATION_FROM_MONGODB_MEMORY_SERVER.md`
-
-## Transaction Contract (Current)
-
-Supported in current scope:
-- single transaction-manager flow with one or multiple MongoTemplate/Repository paths
-- transactional commit/abort lifecycle (`startTransaction` / `commitTransaction` / `abortTransaction`)
-- transaction-scoped snapshot reads for `find`, `aggregate`, and `countDocuments`
-- out-of-transaction writes in different namespaces are preserved at commit
-- out-of-transaction writes in same namespace with different `_id` are preserved at commit
-
-Deterministic conflict policy:
-- if transactional and non-transactional writes target the same `_id`, commit applies the transactional version
-
-Out of scope:
-- distributed transaction semantics
-- multi-node replica-set deployment behavior (elections/lag/step-down)
-- advanced retry semantics across real process/network faults
+Everything else, the common CRUD, query, aggregation, and transaction paths of a Spring Data MongoDB application, is what `jongodb` is for.
 
 ## Compatibility Snapshot
 
@@ -353,31 +309,6 @@ Details:
 - `docs/SUPPORT_MATRIX.md`
 - `docs/COMPATIBILITY.md`
 
-## Migration Notes
-
-### From Testcontainers
-
-Before:
-
-```java
-@Container
-static MongoDBContainer mongo = new MongoDBContainer("mongo:7");
-
-@DynamicPropertySource
-static void mongoProps(DynamicPropertyRegistry registry) {
-  registry.add("spring.data.mongodb.uri", mongo::getReplicaSetUrl);
-}
-```
-
-After:
-
-```java
-@DynamicPropertySource
-static void mongoProps(DynamicPropertyRegistry registry) {
-  JongodbMongoDynamicPropertySupport.register(registry);
-}
-```
-
 ## Implemented Command Handlers
 
 - `hello`, `isMaster`, `ping`, `buildInfo`, `getParameter`
@@ -402,6 +333,49 @@ static void mongoProps(DynamicPropertyRegistry registry) {
 Unsupported branches are standardized progressively as:
 - `codeName=NotImplemented`
 - `errorLabels=["UnsupportedFeature"]`
+
+## Transaction Contract (Current)
+
+Supported in current scope:
+- single transaction-manager flow with one or multiple MongoTemplate/Repository paths
+- transactional commit/abort lifecycle (`startTransaction` / `commitTransaction` / `abortTransaction`)
+- transaction-scoped snapshot reads for `find`, `aggregate`, and `countDocuments`
+- out-of-transaction writes in different namespaces are preserved at commit
+- out-of-transaction writes in same namespace with different `_id` are preserved at commit
+
+Deterministic conflict policy:
+- if transactional and non-transactional writes target the same `_id`, commit applies the transactional version
+
+Out of scope:
+- distributed transaction semantics
+- multi-node replica-set deployment behavior (elections/lag/step-down)
+- advanced retry semantics across real process/network faults
+
+## Standalone TCP Launcher
+
+`jongodb` can run as a standalone TCP process and expose a standard `mongodb://` URI.
+
+For detailed launcher usage (Java/binary runtime selection and framework examples), see:
+- `packages/memory-server/README.md`
+
+## Node Adapter
+
+Node adapter package: `@jongodb/memory-server` (source under `packages/memory-server`).
+
+Current state:
+- framework-agnostic runtime helper (`./runtime`)
+- launcher modes: `auto` / `binary` / `java`
+- standalone launcher process management
+- optional single-node replica-set semantic profile (`topologyProfile=singleNodeReplicaSet`)
+- platform binary package targets: darwin-arm64, linux-x64-gnu, win32-x64
+- Jest/Vitest/Nest-Jest helpers
+- CI release workflow: `.github/workflows/npm-node-release.yml`
+
+Node runtime note:
+- default `auto` mode: binary first, then Java classpath fallback
+- Java runtime requires `classpath` option or `JONGODB_CLASSPATH`
+- detailed usage/examples: `packages/memory-server/README.md`
+- migration guide from `mongodb-memory-server`: `docs/NODE_MIGRATION_FROM_MONGODB_MEMORY_SERVER.md`
 
 ## Documentation
 
