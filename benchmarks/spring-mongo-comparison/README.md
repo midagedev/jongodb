@@ -94,6 +94,11 @@ Memory is reported per location, because the two backends keep it in different p
 Resource sampling costs time (a forced GC, `docker exec`, `docker stats`), so timing runs and resource
 runs are separate.
 
+Before every round, while no benchmark JVM is running, `run.py` samples how busy the host's CPUs are
+for one second (`top` on macOS, `/proc/stat` on Linux) and records it under `load` in the JSON. The
+report's environment table shows the median and maximum, so a run made while something else was
+using the machine is visible. The report also records `git describe` for the measured checkout.
+
 ## What it does not measure
 
 - **Build tool overhead.** Gradle or Maven startup and compilation are the same for both backends and
