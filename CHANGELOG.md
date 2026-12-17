@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 - Default local project version moved to `0.1.14-SNAPSHOT`.
+- README measurements against MongoDB Testcontainers re-run with 0.1.14 on macOS and the GitHub Linux runner. The benchmark harness now records how busy the host CPU was before each round, can wait while it is busy (`--max-busy`), and names the measured release with `git describe`.
 
 ## [0.1.14] - 2026-12-17
 

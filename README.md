@@ -21,13 +21,13 @@ Measured against `mongo:7.0` on Testcontainers with the same test code ([details
 
 | | `jongodb` | MongoDB Testcontainers |
 | --- | ---: | ---: |
-| Empty database ready for the first command | 0.19-0.37 s | 1.7-2.2 s |
-| Peak memory to get there (test JVM + containers) | 96-104 MiB | 399-415 MiB |
-| 40-test Spring Boot suite, one test JVM | 2.0-3.8 s | 3.9-5.5 s |
-| Peak memory for that suite (test JVM + containers) | 338-344 MiB | 479-579 MiB |
+| Empty database ready for the first command | 0.20-0.34 s | 1.8-2.0 s |
+| Peak memory to get there (test JVM + containers) | 95-104 MiB | 401-410 MiB |
+| 40-test Spring Boot suite, one test JVM | 2.1-3.6 s | 4.0-5.2 s |
+| Peak memory for that suite (test JVM + containers) | 306-327 MiB | 481-553 MiB |
 | Needs Docker | No | Yes |
 
-Ranges span a macOS laptop and a GitHub-hosted Linux runner. `jongodb` is slower than `mongod` on large collections; see the measurements for where.
+Ranges span a macOS laptop and a GitHub-hosted Linux runner, measured with `jongodb` 0.1.14. On large collections `jongodb` is slower than `mongod` for reads that cannot use `_id` or a unique key; see the measurements for where.
 
 [Quick Start](#quick-start) · [Why](#why-jongodb) · [Measurements](#jongodb-vs-mongodb-testcontainers-measured) · [When to use real MongoDB](#when-real-mongodb-is-the-right-backend) · [Compatibility](#compatibility-snapshot) · [Docs](#documentation)
 
@@ -121,13 +121,13 @@ This keeps the common suite fast without pretending partial compatibility is ful
 
 ## jongodb vs MongoDB Testcontainers, Measured
 
-The same Spring Boot test code (40 tests, 6 classes, one application context) was run against `jongodb` and against `mongo:7.0` started by Testcontainers, on a macOS laptop and on a GitHub-hosted Linux runner. Every number below was measured; none is estimated.
+The same Spring Boot test code (40 tests, 6 classes, one application context) was run against `jongodb` 0.1.14 and against `mongo:7.0` started by Testcontainers, on a GitHub-hosted Linux runner and on a macOS laptop. Every number below was measured; none is estimated. The text quotes the Linux runner, which was otherwise idle; macOS values are in parentheses.
 
 What the measurements show:
-- **Starting the backend is where the difference is.** An empty `jongodb` answers its first `ping` in 0.19-0.37 s and needs about 100 MiB in total. A `mongod` container takes 1.7-2.2 s and about 400 MiB at peak (test JVM plus container), and needs a Docker engine and a 267-287 MiB image.
-- **The suite finishes 1.7-1.9 s sooner per test JVM** (2.02 s vs 3.88 s on macOS, 3.76 s vs 5.46 s on Linux). That gap is roughly the backend start, so it is a fixed saving per JVM, not a multiplier on a long suite.
-- **Memory moves into the test JVM and shrinks overall.** With `jongodb` the test JVM itself is larger (11 MiB more live heap after the suite, 14-109 MiB more peak RSS), but the 241-253 MiB `mongod` container and the Ryuk sidecar are gone, so total peak memory is 344 MiB vs 479 MiB (macOS) and 338 MiB vs 579 MiB (Linux).
-- **Single operations are not uniformly faster.** Writes are 2.4-5.8x faster at 1,000 documents. Reads are 1.1-2.2x faster on macOS, where Docker runs in a VM, but 1.2-1.6x slower on Linux with native Docker. At 20,000 documents `jongodb` is 1.4-8.3x slower at everything, because it scans the collection on every read.
+- **Starting the backend is where the difference is.** An empty `jongodb` answers its first `ping` in 0.34 s (0.20 s) and needs about 100 MiB in total. A `mongod` container takes 1.97 s (1.79 s) and about 410 MiB at peak (test JVM plus container), and needs a Docker engine and a 267-287 MiB image.
+- **The suite finishes 1.6-1.9 s sooner per test JVM** (3.63 s vs 5.19 s on Linux, 2.15 s vs 4.00 s on macOS). That gap is roughly the backend start, so it is a fixed saving per JVM, not a multiplier on a long suite.
+- **Memory moves into the test JVM and shrinks overall.** With `jongodb` the test JVM itself is larger (11 MiB more live heap after the suite; 30 MiB more peak RSS on Linux, 69 MiB on macOS), but the 241-254 MiB `mongod` container and the Ryuk sidecar are gone, so total peak memory is 327 MiB vs 553 MiB on Linux and 306 MiB vs 481 MiB on macOS.
+- **Writes and `_id` lookups stay fast as the collection grows; other reads do not.** At 20,000 documents `insertOne`, `updateOne` and `deleteOne` are 4.0-9.2x faster (5.2-13.9x) and `find` by `_id` is 1.8x faster (3.3x), because `_id` and unique keys are looked up in hash maps. Every other read scans the collection: `find` on a non-unique indexed field is 4.6x slower (4.4x) and an unindexed `find` with a sort is 1.5x slower (2.1x). The aggregation, which makes `mongod` scan too, is 1.9x faster (1.2x). At 1,000 documents only those two reads are slower than `mongod` on Linux (1.2-1.4x); on macOS, where Docker runs in a VM, every operation is faster.
 
 ### Cost of bringing the backend up
 
@@ -135,15 +135,15 @@ Fresh JVM per sample, image already pulled. Start the backend, open a driver con
 
 | | `jongodb` (macOS) | Testcontainers (macOS) | `jongodb` (Linux) | Testcontainers (Linux) |
 | --- | ---: | ---: | ---: | ---: |
-| Backend start to first `ping` reply | **191 ms** | 1.71 s | **374 ms** | 2.15 s |
-| Test JVM CPU time | 0.52 s | 1.31 s | 1.03 s | 2.40 s |
-| `mongod` container CPU time | none | 0.94 s | none | 1.19 s |
-| Test JVM peak RSS | 104 MiB | 152 MiB | 96 MiB | 160 MiB |
-| Heap retained by the started backend | 4 MiB | 10 MiB | 5 MiB | 9 MiB |
-| `mongod` container memory, peak while starting | none | 244 MiB | none | 253 MiB |
-| `mongod` container memory, idle after start | none | 79 MiB | none | 85 MiB |
+| Backend start to first `ping` reply | **196 ms** | 1.79 s | **344 ms** | 1.97 s |
+| Test JVM CPU time | 0.53 s | 1.34 s | 0.98 s | 2.39 s |
+| `mongod` container CPU time | none | 0.97 s | none | 1.08 s |
+| Test JVM peak RSS | 104 MiB | 151 MiB | 95 MiB | 161 MiB |
+| Heap retained by the started backend | 5 MiB | 10 MiB | 5 MiB | 9 MiB |
+| `mongod` container memory, peak while starting | none | 247 MiB | none | 246 MiB |
+| `mongod` container memory, idle after start | none | 84 MiB | none | 85 MiB |
 | Ryuk sidecar container memory | none | 3 MiB | none | 3 MiB |
-| **Total peak memory for an empty database** | **104 MiB** | 399 MiB | **96 MiB** | 415 MiB |
+| **Total peak memory for an empty database** | **104 MiB** | 401 MiB | **95 MiB** | 410 MiB |
 | Containers started | 0 | 2 | 0 | 2 |
 
 ### Running the suite
@@ -152,13 +152,13 @@ One test JVM runs all 40 tests (CRUD, derived queries, `MongoTemplate` updates, 
 
 | | `jongodb` (macOS) | Testcontainers (macOS) | `jongodb` (Linux) | Testcontainers (Linux) |
 | --- | ---: | ---: | ---: | ---: |
-| Suite wall time | **2.02 s** | 3.88 s | **3.76 s** | 5.46 s |
-| Test JVM CPU time | 4.39 s | 5.23 s | 10.55 s | 10.84 s |
-| `mongod` container CPU time | none | 1.11 s | none | 1.50 s |
-| Test JVM peak RSS | 344 MiB | 235 MiB | 338 MiB | 324 MiB |
+| Suite wall time | **2.15 s** | 4.00 s | **3.63 s** | 5.19 s |
+| Test JVM CPU time | 4.60 s | 5.21 s | 10.40 s | 10.60 s |
+| `mongod` container CPU time | none | 1.09 s | none | 1.47 s |
+| Test JVM peak RSS | 306 MiB | 237 MiB | 327 MiB | 297 MiB |
 | Test JVM heap after a final GC | 37 MiB | 26 MiB | 37 MiB | 26 MiB |
-| `mongod` container memory peak | none | 241 MiB | none | 253 MiB |
-| **Total peak memory (JVM + containers)** | **344 MiB** | 479 MiB | **338 MiB** | 579 MiB |
+| `mongod` container memory peak | none | 241 MiB | none | 254 MiB |
+| **Total peak memory (JVM + containers)** | **306 MiB** | 481 MiB | **327 MiB** | 553 MiB |
 
 <details>
 <summary><b>The same suite in 4 test JVMs at once</b></summary>
@@ -167,17 +167,17 @@ The same suite in 4 JVMs at once, as with Gradle `maxParallelForks = 4`. Each Te
 
 | | `jongodb` (macOS) | Testcontainers (macOS) | `jongodb` (Linux) | Testcontainers (Linux) |
 | --- | ---: | ---: | ---: | ---: |
-| All 4 JVMs finished | **3.73 s** | 5.87 s | **14.50 s** | 17.59 s |
-| Test JVM peak RSS, summed | 1471 MiB | 1104 MiB | 1303 MiB | 1229 MiB |
-| `mongod` container memory peak, summed | none | 976 MiB | none | 1025 MiB |
-| **Total peak memory (JVMs + containers)** | **1471 MiB** | 2091 MiB | **1303 MiB** | 2265 MiB |
+| All 4 JVMs finished | **3.77 s** | 5.74 s | **13.25 s** | 15.80 s |
+| Test JVM peak RSS, summed | 1356 MiB | 1280 MiB | 1265 MiB | 1184 MiB |
+| `mongod` container memory peak, summed | none | 993 MiB | none | 1020 MiB |
+| **Total peak memory (JVMs + containers)** | **1356 MiB** | 2285 MiB | **1265 MiB** | 2215 MiB |
 | Containers started | 0 | 8 | 0 | 8 |
 
 </details>
 
 ### Where the data lives
 
-`jongodb` keeps documents on the test JVM heap, so fixture size counts against `-Xmx`. Loading 20,000 order documents added 62 MiB of heap with `jongodb` and 28 MiB of container memory with `mongod`, on both machines. The whole 40-test suite, which inserts about 5,700 documents in total and deletes them between tests, left 11 MiB more live heap than the Testcontainers run.
+`jongodb` keeps documents on the test JVM heap, so fixture size counts against `-Xmx`. Loading 20,000 order documents added 64 MiB of heap with `jongodb` and 28 MiB of container memory with `mongod`, on both machines. The whole 40-test suite, which inserts about 5,700 documents in total and deletes them between tests, left 11 MiB more live heap than the Testcontainers run.
 
 <details>
 <summary><b>Single-operation latency (p50 / p95)</b></summary>
@@ -188,26 +188,27 @@ Official sync driver, one thread, 300 warm-up and 1,000 measured calls per opera
 
 | Operation | jongodb, macOS | mongod, macOS | jongodb, Linux | mongod, Linux |
 | --- | ---: | ---: | ---: | ---: |
-| `insertOne` | 218 µs / 337 µs | 716 µs / 1.89 ms | 457 µs / 832 µs | 1.09 ms / 2.08 ms |
-| `find` by `_id` | 187 µs / 298 µs | 400 µs / 540 µs | 433 µs / 651 µs | 371 µs / 557 µs |
-| `find` by indexed field | 347 µs / 479 µs | 482 µs / 618 µs | 573 µs / 887 µs | 419 µs / 596 µs |
-| `find` by unindexed field, sort, limit 20 | 972 µs / 1.21 ms | 1.09 ms / 1.37 ms | 1.40 ms / 2.24 ms | 993 µs / 1.08 ms |
-| `updateOne` (`$set` + `$inc`) | 180 µs / 284 µs | 1.05 ms / 2.34 ms | 380 µs / 643 µs | 1.01 ms / 1.71 ms |
-| `aggregate` (`$match`, `$group`, `$sort`, `$limit`) | 853 µs / 1.25 ms | 1.03 ms / 1.39 ms | 1.85 ms / 2.58 ms | 1.19 ms / 1.56 ms |
-| `deleteOne` | 233 µs / 303 µs | 983 µs / 2.16 ms | 278 µs / 437 µs | 1.00 ms / 1.68 ms |
+| `insertOne` | 152 µs / 218 µs | 671 µs / 1.75 ms | 321 µs / 538 µs | 993 µs / 1.82 ms |
+| `find` by `_id` | 97 µs / 158 µs | 401 µs / 538 µs | 182 µs / 430 µs | 313 µs / 522 µs |
+| `find` by indexed field (not unique) | 342 µs / 493 µs | 475 µs / 607 µs | 484 µs / 715 µs | 353 µs / 537 µs |
+| `find` by unindexed field, sort, limit 20 | 818 µs / 1.11 ms | 1.03 ms / 1.21 ms | 1.05 ms / 1.63 ms | 874 µs / 1.04 ms |
+| `updateOne` (`$set` + `$inc`) | 62 µs / 103 µs | 971 µs / 2.10 ms | 112 µs / 253 µs | 994 µs / 1.17 ms |
+| `aggregate` (`$match`, `$group`, `$sort`, `$limit`) | 240 µs / 421 µs | 1.00 ms / 1.40 ms | 557 µs / 949 µs | 1.13 ms / 1.46 ms |
+| `deleteOne` | 50 µs / 82 µs | 674 µs / 1.74 ms | 65 µs / 132 µs | 994 µs / 1.16 ms |
 
 **20,000 documents in the collection**, p50 / p95:
 
 | Operation | jongodb, macOS | mongod, macOS | jongodb, Linux | mongod, Linux |
 | --- | ---: | ---: | ---: | ---: |
-| `insertOne` | 1.86 ms / 2.73 ms | 725 µs / 1.79 ms | 1.50 ms / 2.06 ms | 1.05 ms / 2.03 ms |
-| `find` by `_id` | 2.95 ms / 3.81 ms | 392 µs / 509 µs | 1.55 ms / 2.29 ms | 380 µs / 551 µs |
-| `find` by indexed field | 3.45 ms / 4.34 ms | 417 µs / 521 µs | 1.59 ms / 1.84 ms | 397 µs / 565 µs |
-| `find` by unindexed field, sort, limit 20 | 13.30 ms / 15.11 ms | 4.83 ms / 5.43 ms | 25.28 ms / 30.91 ms | 6.47 ms / 6.74 ms |
-| `updateOne` (`$set` + `$inc`) | 2.99 ms / 5.03 ms | 1.10 ms / 2.26 ms | 2.28 ms / 3.11 ms | 1.01 ms / 1.71 ms |
-| `aggregate` (`$match`, `$group`, `$sort`, `$limit`) | 11.40 ms / 13.04 ms | 5.85 ms / 6.82 ms | 24.88 ms / 30.07 ms | 7.70 ms / 8.65 ms |
-| `deleteOne` | 4.34 ms / 6.50 ms | 796 µs / 2.18 ms | 2.61 ms / 3.47 ms | 1.01 ms / 1.69 ms |
-Results for 100 documents are in the recorded runs. These runs predate 0.1.14. Apart from equality and `$in` conditions on a unique field, `jongodb` does not use indexes for reads (`explain` reports `COLLSCAN`), so its read latency grows with collection size while an indexed `mongod` read stays flat.
+| `insertOne` | 134 µs / 197 µs | 693 µs / 1.79 ms | 251 µs / 464 µs | 995 µs / 1.20 ms |
+| `find` by `_id` | 120 µs / 190 µs | 398 µs / 518 µs | 171 µs / 435 µs | 308 µs / 497 µs |
+| `find` by indexed field (not unique) | 1.92 ms / 2.98 ms | 435 µs / 554 µs | 1.53 ms / 2.10 ms | 332 µs / 501 µs |
+| `find` by unindexed field, sort, limit 20 | 9.22 ms / 10.16 ms | 4.50 ms / 5.19 ms | 8.99 ms / 11.45 ms | 5.99 ms / 6.28 ms |
+| `updateOne` (`$set` + `$inc`) | 65 µs / 102 µs | 900 µs / 1.93 ms | 108 µs / 239 µs | 995 µs / 1.16 ms |
+| `aggregate` (`$match`, `$group`, `$sort`, `$limit`) | 4.76 ms / 6.03 ms | 5.52 ms / 6.59 ms | 3.81 ms / 4.82 ms | 7.08 ms / 7.82 ms |
+| `deleteOne` | 91 µs / 131 µs | 691 µs / 1.74 ms | 232 µs / 344 µs | 995 µs / 1.16 ms |
+
+Results for 100 documents are in the recorded runs. `updateOne` and `deleteOne` here select by `_id`. `jongodb` looks up `_id`, and equality or `$in` conditions on another single-field unique index, in hash maps, and checks unique keys on insert the same way, so those operations stay flat as the collection grows. Every other read scans the collection (`explain` reports `COLLSCAN`), including `find` on the non-unique `customerId` index here, so its latency grows with collection size while an indexed `mongod` read stays flat. The unindexed `find` with a sort varied most between runs: a first run of the same code on the Linux runner, the same day, measured 13.54 ms at 20,000 documents instead of 8.99 ms.
 
 </details>
 
@@ -216,8 +217,8 @@ Results for 100 documents are in the recorded runs. These runs predate 0.1.14. A
 | | `jongodb` | MongoDB Testcontainers |
 | --- | --- | --- |
 | Docker engine | Not needed | Required (a Linux VM on macOS and Windows) |
-| On disk | 491 KiB jar + 515 KiB `org.mongodb:bson` | 267-287 MiB `mongo:7.0` image (1.1-1.2 GB unpacked) + 22 MiB of Testcontainers client jars |
-| Network | None after dependency resolution | Image pull on a cold machine: 6.1 s on the GitHub runner |
+| On disk | 703 KiB jar + 515 KiB `org.mongodb:bson` | 267-287 MiB `mongo:7.0` image (1.1-1.2 GB unpacked) + 22 MiB of Testcontainers client jars |
+| Network | None after dependency resolution | Image pull on a cold machine: 4.6 s on the GitHub runner |
 | Processes per test JVM | 0 extra | 2 containers (`mongod`, Ryuk) |
 | Feature fidelity vs real MongoDB | Partial by design | Full |
 | Determinism | High for supported feature paths | Good, but depends on container/runtime environment |
@@ -227,20 +228,21 @@ Results for 100 documents are in the recorded runs. These runs predate 0.1.14. A
 
 | | macOS laptop | GitHub-hosted Linux runner |
 | --- | --- | --- |
-| CPU / RAM | Apple M4 Pro, 14 logical CPUs, 48 GiB | Intel Xeon 6973P-C, 4 vCPUs, 16 GiB |
+| CPU / RAM | Apple M4 Pro, 14 logical CPUs, 48 GiB | Intel Xeon 6975P-C, 4 vCPUs, 15 GiB |
 | OS | macOS 27.2.1 (arm64) | Ubuntu 26.04.1 LTS (x86_64) |
 | JDK | Temurin 21.0.8 | Temurin 21.0.13 |
 | Docker | 29.5.2 in a Linux VM (8 CPUs, 31.3 GiB) | 29.4.2, native |
 | MongoDB | `mongo:7.0` (server 7.0.37) | `mongo:7.0` (server 7.0.50) |
-| Date | 2026-12-17 | 2026-12-16 |
+| Host CPU busy before each round, benchmark idle | median 38%, max 50% (other applications running) | median under 1%, max 26% |
+| Date | 2026-12-17 | 2026-12-17 |
 
-Both: `jongodb` built from `main` after `0.1.13`, Spring Boot 3.5.16, Spring Data MongoDB 4.5.13, MongoDB sync driver 5.5.2, Testcontainers 1.21.4, test JVM with `-Xmx512m`.
+Both: `jongodb` 0.1.14 (the `v0.1.14` tag plus benchmark-script commits; each recorded run names its commit), Spring Boot 3.5.16, Spring Data MongoDB 4.5.13, MongoDB sync driver 5.5.2, Testcontainers 1.21.4, test JVM with `-Xmx512m`.
 
 - Every sample is a separate `java` process. Wall time is taken around the process; peak RSS and CPU time come from `wait4` for that process.
 - Container memory is the cgroup v2 `memory.current` / `memory.peak` of the `mongod` container, which includes page cache. The Ryuk figure is from `docker stats`.
 - Medians: 15 startup samples, 11 suite runs, 5 resource runs, 5 parallel rounds per backend, after one discarded warm-up round. Backends alternate order every round.
 - Both sides use their favourable setup: one shared Spring context, one backend per JVM (singleton container).
-- The macOS machine was running other work during the run (load average around 10 on 14 CPUs); the runner is shared hardware. Read differences under about 10% as noise.
+- The macOS laptop was running other applications. Before every round, with no benchmark JVM running, the harness sampled how busy the CPUs were, and a round waited while that was above 50%. The Linux runner was otherwise idle, but it is shared hardware. Read differences under about 10% as noise.
 
 Reproduce:
 
