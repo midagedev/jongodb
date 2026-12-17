@@ -149,7 +149,7 @@ class AggregationPipelineTest {
         assertEquals(30.0d, result.get("maximum"));
         assertEquals(10, result.get("first"));
         assertNull(result.get("last"));
-        assertEquals(Arrays.asList(10, 30.0d, null), result.get("all"));
+        assertEquals(Arrays.asList(10, 30.0d), result.get("all"));
         assertEquals(new Document("a", 3).append("b", 2), result.get("labels"));
     }
 
@@ -190,8 +190,8 @@ class AggregationPipelineTest {
 
         final Document result = AggregationPipeline.execute(source, List.of(new Document("$group", group))).get(0);
 
-        assertEquals(List.of(25.0d, 38.5d), result.get("p"));
-        assertEquals(25.0d, result.get("med"));
+        assertEquals(List.of(20.0d, 40.0d), result.get("p"));
+        assertEquals(20.0d, result.get("med"));
         assertEquals(List.of("A", "B"), result.get("first"));
         assertEquals(List.of("C", "D"), result.get("last"));
         assertEquals(List.of(10, 20), result.get("min"));
@@ -219,11 +219,11 @@ class AggregationPipelineTest {
 
         assertEquals("first", result.get(0).getString("event"));
         assertEquals("none", result.get(0).getString("previous"));
-        assertEquals(1L, result.get(0).get("number"));
+        assertEquals(1, result.get(0).get("number"));
         assertEquals("second", result.get(1).getString("event"));
         assertEquals("first", result.get(1).getString("previous"));
-        assertEquals(2L, result.get(1).get("rank"));
+        assertEquals(2, result.get(1).get("rank"));
         assertEquals("only", result.get(2).getString("event"));
-        assertEquals(1L, result.get(2).get("denseRank"));
+        assertEquals(1, result.get(2).get("denseRank"));
     }
 }

@@ -288,9 +288,10 @@ public interface CommandStore {
             boolean multi,
             boolean upsert,
             List<BsonDocument> arrayFilters,
-            CollationSupport.Config collation) {
+            CollationSupport.Config collation,
+            BsonDocument constants) {
         public UpdateRequest(final BsonDocument query, final BsonDocument update, final boolean multi, final boolean upsert) {
-            this(query, update, null, multi, upsert, List.of(), CollationSupport.Config.simple());
+            this(query, update, null, multi, upsert, List.of(), CollationSupport.Config.simple(), null);
         }
 
         public UpdateRequest(
@@ -299,7 +300,7 @@ public interface CommandStore {
                 final boolean multi,
                 final boolean upsert,
                 final List<BsonDocument> arrayFilters) {
-            this(query, update, null, multi, upsert, arrayFilters, CollationSupport.Config.simple());
+            this(query, update, null, multi, upsert, arrayFilters, CollationSupport.Config.simple(), null);
         }
 
         public UpdateRequest(
@@ -307,7 +308,7 @@ public interface CommandStore {
                 final BsonArray updatePipeline,
                 final boolean multi,
                 final boolean upsert) {
-            this(query, null, updatePipeline, multi, upsert, List.of(), CollationSupport.Config.simple());
+            this(query, null, updatePipeline, multi, upsert, List.of(), CollationSupport.Config.simple(), null);
         }
 
         public UpdateRequest {
@@ -317,6 +318,10 @@ public interface CommandStore {
             update = update == null ? null : update.clone();
             updatePipeline = updatePipeline == null ? null : updatePipeline.clone();
             arrayFilters = copyArrayFilters(arrayFilters);
+            constants = constants == null ? null : constants.clone();
+            if (updatePipeline == null && constants != null) {
+                throw new IllegalArgumentException("Constant values may only be specified for pipeline updates");
+            }
             if (updatePipeline != null && !arrayFilters.isEmpty()) {
                 throw new IllegalArgumentException("arrayFilters is not allowed with pipeline updates");
             }

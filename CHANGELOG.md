@@ -9,7 +9,7 @@ All notable changes to this project are documented in this file.
 - Aggregation array and set expressions: `$arrayElemAt`, `$first`, `$last`, `$in`, `$indexOfArray`, `$slice`, `$reverseArray`, `$concatArrays`, `$isArray`, `$range`, `$zip`, `$arrayToObject`, `$objectToArray`, `$anyElementTrue`, `$allElementsTrue`, `$sortArray`, `$setUnion`, `$setIntersection`, `$setDifference`, `$setEquals`, `$setIsSubset`, and `$switch`.
 - Aggregation arithmetic and conversion expressions: `$abs`, `$ceil`, `$floor`, `$round`, `$trunc`, `$mod`, `$pow`, `$sqrt`, `$exp`, `$ln`, `$log`, `$log10`, array forms of `$sum`/`$avg`/`$stdDevPop`/`$stdDevSamp`, `$toInt`, `$toLong`, `$toDouble`, `$toDecimal`, `$toBool`, `$toObjectId`, `$toDate`, `$convert`, and `$isNumber`.
 - Aggregation string, date, and object expressions: `$regexMatch`, `$regexFind`, `$regexFindAll`, `$replaceOne`, `$replaceAll`, `$ltrim`, `$rtrim`, `$indexOfCP`, `$indexOfBytes`, `$strcasecmp`, `$substr`, `$substrBytes`, `$strLenBytes`, `$dateAdd`, `$dateSubtract`, `$dateDiff`, `$dateFromString`, `$dateFromParts`, `$dateToParts`, `$getField`, `$setField`, and `$unsetField`.
-- `$group` accumulators `$count`, `$stdDevPop`, and `$stdDevSamp`.
+- `$group` accumulators `$count`, `$stdDevPop`, `$stdDevSamp`, `$top`, and `$bottom`.
 - Query operators `$bitsAnySet`, `$bitsAllClear`, `$bitsAnyClear`, and top-level `$comment`; `$bitsAllSet` accepts binary data and bit positions above 63; `$type` accepts a list of types and every BSON type name and code.
 - `find` projections compute fields with aggregation expressions (`{total: {$multiply: ["$price", "$qty"]}}`, `"$name"`, literals). `findAndModify` uses the same projection, so `$slice`, `$elemMatch`, and positional `$` work there too.
 - `hint`, `min`, and `max` on `find`: results come back in the order of the hinted index and within its bounds, and `$natural: -1` reverses the scan.
@@ -17,6 +17,11 @@ All notable changes to this project are documented in this file.
 - `$jsonSchema` keywords `type`, `exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `minLength`/`maxLength`, `pattern`, `items`, `additionalItems`, `minItems`/`maxItems`, `uniqueItems`, `minProperties`/`maxProperties`, `patternProperties`, `dependencies`, `allOf`/`anyOf`/`oneOf`/`not`, `title`, and `description`.
 - Positional update paths: `$` (the array element the query matched), `$[]`, and `$[identifier]` work with every update operator the server allows them for, nested and with several identifiers. `arrayFilters` accept conditions on the element itself (`{x: {$gte: 2}}`) and `$and`/`$or`; they were limited to `$set`/`$unset` on one field path.
 - `$bit` update operator.
+- Aggregation stages `$bucket`, `$bucketAuto` (with `granularity`), `$sample`, `$redact`, `$densify`, `$fill` (`value`, `locf`, `linear`), `$documents`, and `$indexStats`. `$collStats` accepts following stages.
+- `$setWindowFields` accumulators with `documents` and `range` windows (including `unit`), and `$locf`/`$linearFill`. `$derivative`, `$integral`, `$expMovingAvg`, and `$covariancePop`/`$covarianceSamp` are rejected.
+- `$graphLookup` `depthField` and `restrictSearchWithMatch`; `$lookup` with `localField`/`foreignField` and `pipeline` together.
+- `$merge` `on`, `let`, `whenMatched` (all modes, including a pipeline with `$$new`), and `whenNotMatched`; `$merge` and `$out` accept a target in another database.
+- Command-level `let` for `aggregate`, `find`, `update`, `delete`, `findAndModify`, and `bulkWrite`, and the `c` constants of an update statement. `count` and `distinct` reject `let`, as MongoDB 7.0 does; the option was ignored before.
 
 ### Changed
 - `$add`, `$subtract`, and `$multiply` over ints return an int and widen to long only when the result needs it; they always returned a long before. Doubles use binary arithmetic (`0.1 + 0.2` is `0.30000000000000004`), and any decimal operand gives a decimal result.
@@ -39,6 +44,8 @@ All notable changes to this project are documented in this file.
 - Updates add new fields in the server's order (by name, array indexes by value) instead of the order in the command, and upserts put `_id` first.
 - Upserts also take field values from single-element `$in`, `$all`, and `$or` conditions, and fail when the query gives a field two values. `{_id: {$type: "null"}}` upserts a generated `_id`, as on the server.
 - `findAndModify` applies `fields` with the same projection code as `find`, so `$slice`, `$elemMatch`, positional `$`, and paths through arrays work and mixed projections fail with 31254/31253.
+- `$unset` with a document, `$limit: 0`, and unknown stage options are errors, as on the server. `aggregate: 1` with a stage that needs a collection fails with `InvalidNamespace` (73) instead of `BadValue`.
+- `$percentile` and `$median` return an input value (the server's `approximate` method) instead of interpolating between two.
 - Default local project version moved to `0.1.13-SNAPSHOT`.
 
 ### Fixed
@@ -53,6 +60,11 @@ All notable changes to this project are documented in this file.
 - Update operators that would change `_id` are rejected, and one that sets the same value is accepted. Conflicting paths are detected across operators, `$[]`, and `$`.
 - `$push` with `$sort` by field accepts arrays that mix documents and other values, and appends a document such as `{$slice: 1}` as a value when there is no `$each`. `$set` to an equal number of another type or to a document with another field order is a change.
 - `findAndModify` with `{_id: 1}` as `fields` returned the whole document.
+- `$project`, `$unset`, `$set`, and `$addFields` follow nested documents and arrays: `{"items.sku": 1}` keeps the field of every array element, `{o: {k: 1}}` projects inside `o`, and `$set: {o: {b: 1}}` merges into an existing `o` instead of replacing it. Output fields keep the server's order. Pipeline updates behave the same.
+- `$push` and `$addToSet` in `$group` skip missing fields instead of collecting `null`.
+- `$sortByCount`, `$rank`, `$denseRank`, and `$documentNumber` return an int instead of a long.
+- `$sort`, `$group`, `$lookup`, and expression comparisons in a pipeline use the command's collation.
+- `$in`, `$indexOfArray`, and `$ifNull` distinguish a missing field from `null`.
 - `$inc` and `$mul` on `Decimal128` fields computed a double or an int (`1.25` multiplied by 2 became `2`); they keep exact decimals. An integer result outside the long range is an error instead of wrapping around or becoming a double.
 - Queries compare documents and arrays as whole values: `{item: {sku: "a", qty: 1}}` matches an equal array element, field order matters (also in unique indexes, so `_id: {a: 1, b: 2}` and `_id: {b: 2, a: 1}` are two documents), and `$gt`/`$lt` work on documents, arrays, `null`, `MinKey`/`MaxKey`, timestamps, and binary data.
 - `{"items.sku": null}` no longer matches `items: []` or an array of scalars, and does match when one element of an array lacks the field. `$all` works on scalar fields and on paths through documents. `$mod` truncates its operands. A filter on a DBRef value works.

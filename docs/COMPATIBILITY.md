@@ -18,9 +18,9 @@ Certification context:
 | `ping` | Supported | Returns `{ok: 1}` |
 | `buildInfo` | Partial | Stable subset of fields |
 | `getParameter` | Partial | Only selected parameters |
-| `insert` | Partial | Single/batch insert, ordered and unordered (`ordered=false`); duplicate keys, invalid `_id` values, and rejected documents return `ok: 1` with `writeErrors` (ordered stops at the first, unordered continues). `writeErrors` carry no `keyPattern`/`keyValue` |
-| `find` | Partial | Core filter support; projection (inclusion, exclusion, dotted paths, `$slice`, `$elemMatch`, positional `$`, computed fields; mixed modes fail with 31254/31253); sort ranks null and missing equally and orders arrays by their min (ascending) or max (descending) element; collation subset (`locale`/`strength`/`caseLevel`) applied to query + sort; `hint` must name an existing index and sets the order when there is no `sort`, `min`/`max` bound the hinted index; `returnKey`/`showRecordId` are rejected |
-| `aggregate` | Partial | Tier-1/Tier-2 subset plus minimal `$graphLookup`; collation subset applied to `$match`/`$sort`/`$sortByCount` |
+| `insert` | Partial | Single/batch insert, ordered and unordered (`ordered=false`); duplicate keys, invalid `_id` values, and rejected documents return `ok: 1` with `writeErrors` (ordered stops at the first, unordered continues). Duplicate key entries carry `keyPattern` and `keyValue` |
+| `find` | Partial | Core filter support; `let` variables in `$expr`; projection (inclusion, exclusion, dotted paths, `$slice`, `$elemMatch`, positional `$`, computed fields; mixed modes fail with 31254/31253); sort ranks null and missing equally and orders arrays by their min (ascending) or max (descending) element; collation subset (`locale`/`strength`/`caseLevel`) applied to query + sort; `hint` must name an existing index and sets the order when there is no `sort`, `min`/`max` bound the hinted index; `returnKey`/`showRecordId` are rejected |
+| `aggregate` | Partial | Stages listed under Aggregation Stages; `let`; collation subset applied to matching, sorting, grouping, joins, and expression comparisons |
 | `getMore` | Supported | Cursor paging; `$changeStream` cursors await new events up to `maxTimeMS` (default 1s) |
 | `killCursors` | Supported | Cursor cancellation |
 | `createIndexes` | Partial | Specifications are validated with the server's codes (67, 197, 171 for parallel arrays); an identical spec is a no-op, a conflicting spec fails with `IndexOptionsConflict` (85) or `IndexKeySpecsConflict` (86); runtime semantics partial |
@@ -28,15 +28,15 @@ Certification context:
 | `listCollections` | Partial | Cursor-shaped collection metadata subset for fixture discovery; `options` reports the validation options |
 | `drop` | Partial | A missing collection is not an error, as on MongoDB 7.0 |
 | `dropDatabase` | Partial | Database-scoped cleanup subset |
-| `update` | Partial | Failing statements are reported in `writeErrors`; ordered stops at the first, unordered continues. Supports the operator set listed under Update Semantics with positional and `arrayFilters` paths; aggregation-pipeline updates support MongoDB's update-stage allowlist with the expression subset below |
-| `delete` | Supported | `limit` 0/1; failing statements are reported in `writeErrors` |
+| `update` | Partial | Failing statements are reported in `writeErrors`; ordered stops at the first, unordered continues. Supports the operator set listed under Update Semantics with positional and `arrayFilters` paths; aggregation-pipeline updates support MongoDB's update-stage allowlist with the expression subset below; `let` and the statement's `c` constants are variables |
+| `delete` | Supported | `limit` 0/1; failing statements are reported in `writeErrors`; `let` |
 | `bulkWrite` | Partial | The command, not the driver's `MongoCollection.bulkWrite`, which sends `insert`/`update`/`delete` and works in both modes. Ordered mode only (`ordered=true`); supports `insertOne/updateOne/updateMany/deleteOne/deleteMany/replaceOne` and stops on first write error |
 | `clientBulkWrite` | Partial | UTF importer subset rewrites ordered single-namespace models to `bulkWrite`; mixed namespaces, `ordered=false`, and `verboseResults=true` are deterministic unsupported paths |
-| `count` | Partial | Alias path routed through `countDocuments` semantics in the test-backend profile |
+| `count` | Partial | Alias path routed through `countDocuments` semantics in the test-backend profile; `let` is rejected (40415), as on MongoDB 7.0 |
 | `countDocuments` | Partial | Filter + skip/limit + hint/readConcern; collation subset applied to filter comparison |
 | `runCommand` | Partial | UTF importer subset supports `ping`, `buildInfo`, `listIndexes`, `listCollections`, `count`, `distinct`, `drop`, `dropDatabase`; other command names fail with deterministic unsupported reasons |
 | `replaceOne` | Partial | Rewrites to single replacement `update` path (`multi=false`) |
-| `findAndModify` | Partial | Selects and writes one document atomically under the collection lock; `sort` orders like `find`, `fields` projects like `find` (also with `remove: true`) |
+| `findAndModify` | Partial | Selects and writes one document atomically under the collection lock; `sort` orders like `find`, `fields` projects like `find` (also with `remove: true`); `let` |
 | `findOneAndUpdate` | Partial | Rewrites to `findAndModify`; supports operator and expression-based pipeline updates, `arrayFilters`, and the `find` projections |
 | `findOneAndReplace` | Partial | Rewrites to `findAndModify`; replacement updates only; supports the `find` projections |
 | `commitTransaction`, `abortTransaction` | Supported | Session/txn envelope supported |
@@ -45,12 +45,12 @@ Certification context:
 | `dropIndexes` | Supported | `index` as name, `"*"`, name array, or key document; `_id_` rejected (`InvalidOptions`); unknown index `IndexNotFound` (27) |
 | `renameCollection` | Partial | `dropTarget` and cross-database moves; `NamespaceExists`/`NamespaceNotFound`; open change streams do not see the rename |
 | `collMod` | Partial | `index.{name\|keyPattern}.expireAfterSeconds` changes TTL behaviour immediately (integer or `"off"`; index must already be TTL). `validator`, `validationLevel`, and `validationAction` change document validation. `index.hidden`, `changeStreamPreAndPostImages`, `recordPreImages` are accepted and ignored; every other option is rejected (`NotImplemented`) |
-| `dbStats`, `collStats`, `$collStats` | Partial | Counts exact; sizes derive from the BSON size of live documents, `storageSize` mirrors `size`, index sizes are 0. `$collStats` supports `count`/`storageStats` as the only stage |
+| `dbStats`, `collStats`, `$collStats` | Partial | Counts exact; sizes derive from the BSON size of live documents, `storageSize` mirrors `size`, index sizes are 0. `$collStats` supports `count`/`storageStats` and may be followed by other stages |
 | `serverStatus`, `hostInfo`, `connectionStatus` | Partial | `serverStatus`: host/version/process/pid/uptime/localTime/`connections` (fixed `current: 1`); `connectionStatus`: empty `authInfo` |
 | `explain` | Partial | `find`/`aggregate`/`count`/`distinct`/`update`/`delete`/`findAndModify`, any verbosity. Plans are always `COLLSCAN` (indexes are never scanned); `executionStats` runs read commands for `nReturned`/`totalDocsExamined`; write commands (and `$out`/`$merge`) are not executed and only report `nWouldModify`/`nWouldDelete` |
 | `replSetGetStatus` | Partial | Single-node replica-set profile: one `PRIMARY` member; standalone: `NoReplicationEnabled` (76) |
 | `endSessions`, `killSessions`, `killAllSessions`, `refreshSessions` | Partial | Aborts the in-flight transaction of the affected sessions; sessions are not otherwise tracked, `killAllSessionsByPattern` is unsupported |
-| `aggregate: 1` (`$currentOp`, `$listLocalSessions`, `$listSessions`), `killOp` | Partial | Always an empty result (`inprog: []`); other database-level stages are rejected; `killOp` acknowledges without effect |
+| `aggregate: 1` (`$documents`, `$currentOp`, `$listLocalSessions`, `$listSessions`), `killOp` | Partial | `$documents` runs its pipeline; the others always return an empty result (`inprog: []`); other first stages fail with `InvalidNamespace` (73); `killOp` acknowledges without effect |
 
 ## Query Operators
 
@@ -93,25 +93,30 @@ Not implemented:
 
 Implemented stages:
 - `$match`
-- `$project`
-- `$group` with `$sum`, `$avg`, `$min`, `$max`, `$first`, `$last`, `$push`, `$addToSet`, `$mergeObjects`, `$percentile`, `$median`, `$firstN`, `$lastN`, `$minN`, `$maxN`, `$topN`, `$bottomN`, `$count`, `$stdDevPop`, and `$stdDevSamp`
+- `$project` (dotted and nested forms, through arrays)
+- `$group` with `$sum`, `$avg`, `$min`, `$max`, `$first`, `$last`, `$push`, `$addToSet`, `$mergeObjects`, `$percentile`, `$median`, `$firstN`, `$lastN`, `$minN`, `$maxN`, `$top`, `$bottom`, `$topN`, `$bottomN`, `$count`, `$stdDevPop`, and `$stdDevSamp`
 - `$sort`
 - `$limit`, `$skip`
 - `$unwind` (including `includeArrayIndex`)
 - `$count`
-- `$addFields`
-- `$set` (alias subset of `$addFields`)
-- `$unset` (field removal subset: string / array / document-key form)
+- `$addFields` and `$set` (nested documents merge, paths map over arrays)
+- `$unset` (string or array)
+- `$bucket`, `$bucketAuto` (all `granularity` series)
+- `$sample`
+- `$redact`
+- `$densify`, `$fill`
+- `$documents` (first stage, also with `aggregate: 1`)
+- `$collStats`, `$indexStats` (first stage; `$indexStats` access counters are always 0)
 - `$sortByCount`
 - `$replaceRoot`
 - `$replaceWith` (alias-style root replacement subset)
 - `$facet`
-- `$lookup` (local/foreign and pipeline+let subset)
+- `$lookup` (`localField`/`foreignField`, `let` + `pipeline`, or both)
 - `$unionWith`
-- `$graphLookup` (minimal subset: `from`, `startWith`, `connectFromField`, `connectToField`, `as`, optional `maxDepth`)
-- `$setWindowFields` subset with `partitionBy`, `sortBy`, `$shift`, `$documentNumber`, `$rank`, and `$denseRank`
-- `$out` (terminal string-target subset: replaces target collection contents and returns empty result set)
-- `$merge` (terminal string-target or `{into: <collection>}` subset; merges by `_id`)
+- `$graphLookup` (including `maxDepth`, `depthField`, and `restrictSearchWithMatch`)
+- `$setWindowFields` with `partitionBy`, `sortBy`, the `$group` accumulators over `documents` and `range` windows (with `unit`), `$shift`, `$documentNumber`, `$rank`, `$denseRank`, `$locf`, and `$linearFill`
+- `$out` (terminal; collection name or `{db, coll}`)
+- `$merge` (terminal; `into`, `on`, `let`, `whenMatched`, `whenNotMatched`; `on` fields other than `_id` need a unique index)
 
 Not implemented or partial:
 - unsupported stages return deterministic fail-fast
@@ -130,10 +135,10 @@ Not implemented or partial:
 - `$dateTrunc` supports millisecond through year units, `binSize`, and `startOfWeek` in any timezone
 - `$$NOW` and `$$CLUSTER_TIME` hold one value per command, including every document of a pipeline update; `$$CLUSTER_TIME` is a `Timestamp` derived from that value
 - `$group` keys compare numbers by value and keep the first value's BSON type
-- `$percentile`/`$median` accept `method: "approximate"` and use deterministic exact interpolation internally
-- window accumulators and range/time windows beyond the listed `$setWindowFields` subset are not implemented
-- `$merge` options beyond the terminal string / `{into: <collection>}` subset are deterministic unsupported paths
-- `$graphLookup` options outside current subset (for example `depthField`, `restrictSearchWithMatch`) are deterministic unsupported paths
+- `$percentile`/`$median` accept `method: "approximate"` and return an input value
+- window functions `$derivative`, `$integral`, `$expMovingAvg`, `$covariancePop`, and `$covarianceSamp` are deterministic unsupported paths
+- `$group` and `$addToSet` results keep first-seen order; the server's order is unspecified
+- most invalid stage arguments fail with `BadValue` (2) where the server has a code of its own
 - `bypassDocumentValidation` for aggregate is excluded from current differential corpus
 
 ## Update Semantics

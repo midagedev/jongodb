@@ -141,7 +141,7 @@ class AggregateCommandE2ETest {
                   "$db": "app",
                   "pipeline": [
                     {"$set": {"profile.country": "KR"}},
-                    {"$unset": {"legacy": true}},
+                    {"$unset": "legacy"},
                     {"$replaceWith": "$profile"},
                     {"$sort": {"city": 1}}
                   ],
@@ -427,16 +427,16 @@ class AggregateCommandE2ETest {
     }
 
     @Test
-    void aggregateCommandRejectsUnsupportedGraphLookupOption() {
+    void aggregateCommandRejectsUnknownGraphLookupOption() {
         final CommandDispatcher dispatcher = new CommandDispatcher(new EngineBackedCommandStore(new InMemoryEngineStore()));
 
         dispatcher.dispatch(BsonDocument.parse(
                 "{\"insert\":\"nodes\",\"$db\":\"app\",\"documents\":[{\"_id\":\"A\",\"parent\":null}]}"));
 
         final BsonDocument response = dispatcher.dispatch(BsonDocument.parse(
-                "{\"aggregate\":\"nodes\",\"$db\":\"app\",\"pipeline\":[{\"$graphLookup\":{\"from\":\"nodes\",\"startWith\":\"$parent\",\"connectFromField\":\"parent\",\"connectToField\":\"_id\",\"as\":\"graph\",\"depthField\":\"depth\"}}],\"cursor\":{}}"));
+                "{\"aggregate\":\"nodes\",\"$db\":\"app\",\"pipeline\":[{\"$graphLookup\":{\"from\":\"nodes\",\"startWith\":\"$parent\",\"connectFromField\":\"parent\",\"connectToField\":\"_id\",\"as\":\"graph\",\"bogus\":\"depth\"}}],\"cursor\":{}}"));
 
-        assertCommandError(response, 238, "NotImplemented");
+        assertCommandError(response, "BadValue");
     }
 
     @Test

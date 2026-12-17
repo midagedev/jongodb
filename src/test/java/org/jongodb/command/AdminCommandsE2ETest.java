@@ -278,7 +278,7 @@ class AdminCommandsE2ETest {
             assertEquals(0, response.getDocument("cursor").getArray("firstBatch").size());
             assertEquals(0L, response.getDocument("cursor").get("id").asNumber().longValue());
         }
-        assertError(run("{\"aggregate\":1,\"$db\":\"admin\",\"pipeline\":[{\"$match\":{}}],\"cursor\":{}}"), "BadValue");
+        assertError(run("{\"aggregate\":1,\"$db\":\"admin\",\"pipeline\":[{\"$match\":{}}],\"cursor\":{}}"), "InvalidNamespace");
         final BsonDocument kill = run("{\"killOp\":1,\"op\":123,\"$db\":\"admin\"}");
         assertOk(kill);
     }

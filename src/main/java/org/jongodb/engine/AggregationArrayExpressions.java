@@ -201,14 +201,14 @@ final class AggregationArrayExpressions {
 
     private static Object evaluateIn(final Document source, final Object operand) {
         final List<?> arguments = AggregationExpressions.requireArguments(operand, "$in", 2, 2);
-        final Object needle = AggregationExpressions.nullIfMissing(evaluate(source, arguments.get(0)));
+        final Object needle = evaluate(source, arguments.get(0));
         final Object haystack = evaluate(source, arguments.get(1));
         if (!(haystack instanceof List<?> items)) {
             throw new IllegalArgumentException(
                     "$in requires an array as a second argument, found: " + typeName(haystack));
         }
         for (final Object item : items) {
-            if (MongoValueComparator.equals(needle, item)) {
+            if (AggregationExpressions.valuesEqual(needle, item)) {
                 return true;
             }
         }
@@ -225,7 +225,7 @@ final class AggregationArrayExpressions {
             return null;
         }
         final List<?> items = requireList(array, "$indexOfArray requires an array as a first argument, found: ");
-        final Object needle = AggregationExpressions.nullIfMissing(evaluate(source, arguments.get(1)));
+        final Object needle = evaluate(source, arguments.get(1));
         final int start = arguments.size() > 2
                 ? AggregationExpressions.readNonNegativeInt(evaluate(source, arguments.get(2)), "$indexOfArray start")
                 : 0;
@@ -235,7 +235,7 @@ final class AggregationArrayExpressions {
                         AggregationExpressions.readNonNegativeInt(evaluate(source, arguments.get(3)), "$indexOfArray end"))
                 : items.size();
         for (int index = start; index < end; index++) {
-            if (MongoValueComparator.equals(needle, items.get(index))) {
+            if (AggregationExpressions.valuesEqual(needle, items.get(index))) {
                 return index;
             }
         }
@@ -457,7 +457,7 @@ final class AggregationArrayExpressions {
         final Comparator<Object> comparator;
         if (sortBy instanceof Number direction) {
             final int sign = sortDirection(direction);
-            comparator = (left, right) -> sign * MongoValueComparator.compare(left, right);
+            comparator = (left, right) -> sign * AggregationExpressions.compareValues(left, right);
         } else if (sortBy instanceof Map<?, ?> rawSpec && !rawSpec.isEmpty()) {
             final Map<String, Object> spec = AggregationExpressions.stringMap(rawSpec);
             final Map<String, Integer> directions = new LinkedHashMap<>();
@@ -473,7 +473,7 @@ final class AggregationArrayExpressions {
                             AggregationExpressions.resolvePath(left, entry.getKey()));
                     final Object rightValue = AggregationExpressions.nullIfMissing(
                             AggregationExpressions.resolvePath(right, entry.getKey()));
-                    final int compared = MongoValueComparator.compare(leftValue, rightValue);
+                    final int compared = AggregationExpressions.compareValues(leftValue, rightValue);
                     if (compared != 0) {
                         return entry.getValue() * compared;
                     }
@@ -596,7 +596,7 @@ final class AggregationArrayExpressions {
 
     private static boolean containsValue(final List<?> values, final Object candidate) {
         for (final Object value : values) {
-            if (MongoValueComparator.equals(value, candidate)) {
+            if (AggregationExpressions.valuesEqual(value, candidate)) {
                 return true;
             }
         }

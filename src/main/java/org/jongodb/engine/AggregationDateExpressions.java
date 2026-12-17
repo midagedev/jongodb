@@ -62,8 +62,12 @@ final class AggregationDateExpressions {
             throw new IllegalArgumentException(operator + " expects integer amount of time units");
         }
         final long amount = Math.multiplyExact(AggregationExpressions.integralLong(amountNumber), (long) sign);
-        final ZoneId zone = zone(timezoneValue, operator);
-        final Instant result = switch (unit) {
+        return Date.from(addUnits(instant, unit, amount, zone(timezoneValue, operator)));
+    }
+
+    /** Moves an instant by calendar units; a day missing from the target month falls back to its last day. */
+    static Instant addUnits(final Instant instant, final String unit, final long amount, final ZoneId zone) {
+        return switch (unit) {
             case "millisecond" -> instant.plusMillis(amount);
             case "second" -> instant.plusSeconds(amount);
             case "minute" -> instant.plus(amount, ChronoUnit.MINUTES);
@@ -80,7 +84,6 @@ final class AggregationDateExpressions {
                 yield moved.toInstant();
             }
         };
-        return Date.from(result);
     }
 
     // Counts unit boundaries crossed between the two dates in the zone, as the server does: from
@@ -449,7 +452,7 @@ final class AggregationDateExpressions {
         }
     }
 
-    private static String requireUnit(final Object value, final String operator) {
+    static String requireUnit(final Object value, final String operator) {
         if (!(value instanceof String unit)) {
             throw new IllegalArgumentException(operator + " requires 'unit' to be a string, but got "
                     + AggregationExpressions.typeName(value));

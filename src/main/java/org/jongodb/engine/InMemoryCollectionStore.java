@@ -225,56 +225,6 @@ public final class InMemoryCollectionStore implements CollectionStore {
     }
 
     @Override
-    public synchronized void mergeById(final List<Document> documents, final boolean bypassDocumentValidation) {
-        pruneExpiredDocuments();
-        final List<Document> merged = new ArrayList<>(this.documents);
-        final Map<Object, Integer> positionById = new HashMap<>();
-        for (int position = 0; position < merged.size(); position++) {
-            positionById.putIfAbsent(merged.get(position).get("_id"), position);
-        }
-
-        // The server writes $merge output as an unordered batch: a rejected document does not stop the others.
-        DocumentValidationException rejected = null;
-        for (final Document incoming : copyForInsert(documents)) {
-            final Integer position = positionById.get(incoming.get("_id"));
-            final Document existing = position == null ? null : merged.get(position);
-            final Document candidate = existing == null ? incoming : DocumentCopies.copy(existing);
-            if (existing != null) {
-                candidate.putAll(incoming);
-            }
-            if (!bypassDocumentValidation && rejectsWrite(existing, candidate)) {
-                if (rejected == null) {
-                    rejected = CollectionValidator.failure(validation.validator(), candidate);
-                }
-                continue;
-            }
-            if (existing == null) {
-                positionById.put(candidate.get("_id"), merged.size());
-                merged.add(candidate);
-            } else {
-                merged.set(position, candidate);
-            }
-        }
-        UniqueIndexes.requireUnique(fullName, merged, indexesByName.values());
-
-        for (int position = 0; position < merged.size(); position++) {
-            final Document before = position < this.documents.size() ? this.documents.get(position) : null;
-            final Document after = merged.get(position);
-            if (before == null) {
-                recordInsert(after);
-            } else if (!before.equals(after)) {
-                recordUpdate(before, after, false);
-            }
-        }
-        this.documents.clear();
-        this.documents.addAll(merged);
-        uniqueIndexes.invalidate();
-        if (rejected != null) {
-            throw rejected;
-        }
-    }
-
-    @Override
     public synchronized ValidationOptions validationOptions() {
         return validation;
     }
@@ -639,10 +589,6 @@ public final class InMemoryCollectionStore implements CollectionStore {
         for (final Document stage : Objects.requireNonNull(pipeline, "pipeline")) {
             effectivePipeline.add(DocumentCopies.copy(Objects.requireNonNull(stage, "pipeline stage")));
         }
-        if (effectivePipeline.isEmpty()) {
-            throw new IllegalArgumentException("update pipeline must not be empty");
-        }
-
         final List<Document> matchedDocuments = matching(effectiveFilter, options.filterCollation(), !multi);
 
         if (matchedDocuments.isEmpty()) {
@@ -654,33 +600,127 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
         int modifiedCount = 0;
         for (final Document document : matchedDocuments) {
-            final Document updated = applyPipelineToDocument(document, effectivePipeline);
+            final Document result = runUpdatePipeline(document, effectivePipeline);
+            final Document updated = withIdOf(document, result);
+            // The server counts a pipeline that drops _id as a modification although _id is put back.
+            if (!UpdateApplier.identical(document, result)) {
+                modifiedCount++;
+            }
             if (!UpdateApplier.identical(document, updated)) {
                 replaceStored(document, updated, false, options.bypassDocumentValidation());
-                modifiedCount++;
             }
         }
         return new UpdateManyResult(matchedDocuments.size(), modifiedCount);
     }
 
-    private static Document applyPipelineToDocument(
+    private static Document runUpdatePipeline(
             final Document source, final List<Document> pipeline) {
         final List<Document> results = AggregationPipeline.execute(List.of(DocumentCopies.copy(source)), pipeline);
         if (results.size() != 1) {
             throw new IllegalArgumentException("update pipeline must produce exactly one document per input document");
         }
-        final Document updated = results.get(0);
-        if (source.containsKey("_id")
-                && (!updated.containsKey("_id")
-                        || !Objects.deepEquals(source.get("_id"), updated.get("_id")))) {
-            throw new IllegalArgumentException("update pipeline cannot change immutable field '_id'");
+        return results.get(0);
+    }
+
+    // A pipeline may drop or move _id, but the stored document keeps it, as the first field.
+    private static Document withIdOf(final Document source, final Document updated) {
+        if (!source.containsKey("_id")) {
+            return withIdFirst(updated);
         }
-        return DocumentCopies.copy(updated);
+        if (updated.containsKey("_id") && !UpdateApplier.identical(source.get("_id"), updated.get("_id"))) {
+            throw UpdateException.immutableField("After applying the update, the (immutable) field '_id' was found to have"
+                    + " been altered to _id: " + UpdateTree.describe(updated.get("_id")));
+        }
+        final Document restored = new Document("_id", source.get("_id"));
+        restored.putAll(updated);
+        return DocumentCopies.copy(restored);
+    }
+
+    private static Document withIdFirst(final Document document) {
+        if (!document.containsKey("_id")) {
+            return DocumentCopies.copy(document);
+        }
+        final Document ordered = new Document("_id", document.get("_id"));
+        ordered.putAll(document);
+        return DocumentCopies.copy(ordered);
+    }
+
+    @Override
+    public synchronized void merge(
+            final List<Document> results, final MergeStage stage, final boolean bypassDocumentValidation) {
+        pruneExpiredDocuments();
+        if (!stage.isCoveredBy(listIndexes())) {
+            throw ServerErrorException.location(51183, "Cannot find index to verify that join fields will be unique");
+        }
+        final Map<AggregationKey, Document> storedByKey = new HashMap<>();
+        for (final Document document : documents) {
+            storedByKey.putIfAbsent(stage.storedKey(document), document);
+        }
+        // The server sends the writes in unordered batches: a failure is reported after the others are applied.
+        RuntimeException failure = null;
+        for (final Document result : results) {
+            try {
+                mergeOne(result, stage, storedByKey, bypassDocumentValidation);
+            } catch (final IllegalArgumentException | DuplicateKeyException | DocumentValidationException exception) {
+                failure = failure == null ? exception : failure;
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    private void mergeOne(
+            final Document result,
+            final MergeStage stage,
+            final Map<AggregationKey, Document> storedByKey,
+            final boolean bypassDocumentValidation) {
+        final Document source = withIdFirst(result);
+        if (source.get("_id") == null && stage.on().contains("_id")) {
+            source.put("_id", new ObjectId());
+        }
+        final AggregationKey key = stage.sourceKey(source);
+        final Document stored = storedByKey.get(key);
+        if (stored == null) {
+            switch (stage.whenNotMatched()) {
+                case DISCARD -> {}
+                case FAIL -> throw ServerErrorException.of(
+                        13113,
+                        "MergeStageNoMatchingDocument",
+                        "$merge could not find a matching document in the target collection for at least one document in"
+                                + " the source collection");
+                default -> {
+                    final Document inserted = withIdFirst(stage.insertedResult(source));
+                    inserted.putIfAbsent("_id", new ObjectId());
+                    if (!bypassDocumentValidation) {
+                        requireValid(List.of(inserted));
+                    }
+                    addAll(List.of(inserted));
+                    storedByKey.put(key, inserted);
+                }
+            }
+            return;
+        }
+        if (stage.whenMatched() == MergeStage.WhenMatched.FAIL) {
+            throw UniqueIndexes.duplicate(fullName, stage.on(), stored);
+        }
+        final Document updated = withIdOf(stored, stage.matchedResult(stored, source));
+        if (UpdateApplier.identical(stored, updated)) {
+            return;
+        }
+        replaceStored(
+                stored, updated, stage.whenMatched() == MergeStage.WhenMatched.REPLACE, bypassDocumentValidation);
+        final AggregationKey updatedKey = stage.storedKey(stored);
+        if (!updatedKey.equals(key)) {
+            storedByKey.remove(key);
+            storedByKey.put(updatedKey, stored);
+        }
     }
 
     private UpdateManyResult applyPipelineUpsert(
             final Document filter, final List<Document> pipeline, final boolean bypassDocumentValidation) {
-        final Document upsertedDocument = applyPipelineToDocument(UpsertSeed.forUpdate(filter), pipeline);
+        final Document seed = UpsertSeed.forUpdate(filter);
+        final Document upsertedDocument = withIdOf(seed, runUpdatePipeline(seed, pipeline));
         putIdFirst(upsertedDocument);
 
         if (!bypassDocumentValidation) {

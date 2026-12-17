@@ -132,6 +132,14 @@ public final class UpdateCommandHandler implements CommandHandler {
                 }
             }
 
+            final BsonValue constants = updateSpec.get("c");
+            if (constants != null && !constants.isDocument()) {
+                return CommandErrors.typeMismatch("c must be a document");
+            }
+            if (constants != null && updatePipeline == null) {
+                return CommandErrors.badValue("Constant values may only be specified for pipeline updates");
+            }
+
             statements.add(Statement.valid(
                     updateSpec,
                     new CommandStore.UpdateRequest(
@@ -141,7 +149,8 @@ public final class UpdateCommandHandler implements CommandHandler {
                             multi,
                             upsert,
                             arrayFilters.filters(),
-                            CrudCommandOptionValidator.collationOrSimple(updateSpec, "collation"))));
+                            CrudCommandOptionValidator.collationOrSimple(updateSpec, "collation"),
+                            constants == null ? null : constants.asDocument())));
         }
 
         for (final Statement statement : statements) {

@@ -53,6 +53,7 @@ final class AggregationExpressions {
     private static final ThreadLocal<Long> COMMAND_NOW = new ThreadLocal<>();
     // User variables ($let, $map/$filter "as", $reduce $$this/$$value) for the expression being evaluated.
     private static final ThreadLocal<Scope> VARIABLES = new ThreadLocal<>();
+    private static final ThreadLocal<CollationSupport.Config> COLLATION = new ThreadLocal<>();
 
     private record Scope(String name, Object value, Scope parent) {}
 
@@ -148,10 +149,13 @@ final class AggregationExpressions {
         final Object value;
         switch (name) {
             case "ROOT", "CURRENT" -> {
+                // $redact evaluates against subdocuments while $$ROOT stays the whole document.
+                final Scope root = "ROOT".equals(name) ? lookup(name) : null;
+                final Object target = root == null ? source : root.value();
                 if (rest == null) {
-                    return DocumentCopies.copy(source);
+                    return DocumentCopies.copyAny(target);
                 }
-                value = source;
+                value = target;
             }
             case "NOW" -> value = new Date(commandMillis());
             // Reference server on a standalone rejects $$CLUSTER_TIME. Callers still need one
@@ -159,10 +163,7 @@ final class AggregationExpressions {
             case "CLUSTER_TIME" -> value = new BsonTimestamp((int) Math.floorDiv(commandMillis(), 1000L), 1);
             case "REMOVE" -> value = MISSING;
             default -> {
-                Scope scope = VARIABLES.get();
-                while (scope != null && !scope.name().equals(name)) {
-                    scope = scope.parent();
-                }
+                final Scope scope = lookup(name);
                 if (scope == null) {
                     if (!name.isEmpty() && Character.isUpperCase(name.charAt(0))) {
                         throw new UnsupportedFeatureException(
@@ -178,6 +179,51 @@ final class AggregationExpressions {
             return isMissing(value) ? MISSING : DocumentCopies.copyAny(value);
         }
         return resolvePath(value, rest);
+    }
+
+    private static Scope lookup(final String name) {
+        Scope scope = VARIABLES.get();
+        while (scope != null && !scope.name().equals(name)) {
+            scope = scope.parent();
+        }
+        return scope;
+    }
+
+    /** Runs {@code body} with string comparisons in expressions following the collation of the pipeline. */
+    static <T> T withCollation(final CollationSupport.Config collation, final Supplier<T> body) {
+        final CollationSupport.Config previous = COLLATION.get();
+        COLLATION.set(collation);
+        try {
+            return body.get();
+        } finally {
+            if (previous == null) {
+                COLLATION.remove();
+            } else {
+                COLLATION.set(previous);
+            }
+        }
+    }
+
+    static CollationSupport.Config collation() {
+        final CollationSupport.Config collation = COLLATION.get();
+        return collation == null ? CollationSupport.Config.simple() : collation;
+    }
+
+    /** BSON order of two evaluated values; an absent value sorts just below {@code null}. */
+    static int compareValues(final Object left, final Object right) {
+        if (isMissing(left) || isMissing(right)) {
+            if (left == right) {
+                return 0;
+            }
+            return isMissing(left)
+                    ? right instanceof org.bson.types.MinKey ? 1 : -1
+                    : left instanceof org.bson.types.MinKey ? -1 : 1;
+        }
+        return MongoValueComparator.compare(left, right, collation());
+    }
+
+    static boolean valuesEqual(final Object left, final Object right) {
+        return compareValues(left, right) == 0;
     }
 
     static Object missing() {
@@ -290,21 +336,21 @@ final class AggregationExpressions {
 
     private static Object evaluateIfNull(final Document source, final Object operand) {
         final List<?> arguments = requireArguments(operand, "$ifNull", 2, null);
+        Object value = null;
         for (final Object argument : arguments) {
-            final Object value = evaluate(source, argument);
+            value = evaluate(source, argument);
             if (value != null && !isMissing(value)) {
                 return value;
             }
         }
-        return null;
+        return value;
     }
 
     private static Object compare(
             final Document source, final Object operand, final Comparison comparison) {
         final List<?> arguments = requireArguments(operand, comparison.operatorName(), 2, 2);
-        final Object left = nullIfMissing(evaluate(source, arguments.get(0)));
-        final Object right = nullIfMissing(evaluate(source, arguments.get(1)));
-        final int compared = MongoValueComparator.compare(left, right);
+        final int compared = compareValues(
+                evaluate(source, arguments.get(0)), evaluate(source, arguments.get(1)));
         return switch (comparison) {
             case EQ -> compared == 0;
             case NE -> compared != 0;
@@ -359,7 +405,7 @@ final class AggregationExpressions {
                 selected = value;
                 continue;
             }
-            final int compared = MongoValueComparator.compare(value, selected);
+            final int compared = compareValues(value, selected);
             if ((maximum && compared > 0) || (!maximum && compared < 0)) {
                 selected = value;
             }
@@ -440,7 +486,7 @@ final class AggregationExpressions {
                 requireNumeric(left, Arithmetic.SUBTRACT), requireNumeric(right, Arithmetic.SUBTRACT));
     }
 
-    private static boolean isDate(final Object value) {
+    static boolean isDate(final Object value) {
         return value instanceof Date || value instanceof Instant;
     }
 

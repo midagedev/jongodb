@@ -77,6 +77,10 @@ final class CommandErrors {
         return error(message, CODE_TYPE_MISMATCH, "TypeMismatch");
     }
 
+    static BsonDocument unknownField(final String field) {
+        return error("BSON field '" + field + "' is an unknown field.", 40415, "IDLUnknownField");
+    }
+
     static BsonDocument dollarPrefixedIdField(final String fieldName) {
         return error(
                 "_id fields may not contain '$'-prefixed fields: " + fieldName + " is not valid for storage",
@@ -126,7 +130,12 @@ final class CommandErrors {
     }
 
     static BsonDocument duplicateKey(final DuplicateKeyException exception) {
-        return error(exception.getMessage(), CODE_DUPLICATE_KEY, "DuplicateKey")
+        return duplicateKey(null, exception);
+    }
+
+    static BsonDocument duplicateKey(final String context, final DuplicateKeyException exception) {
+        final String message = (context == null ? "" : context + " :: caused by :: ") + exception.getMessage();
+        return error(message, CODE_DUPLICATE_KEY, "DuplicateKey")
                 .append("keyPattern", EngineBackedCommandStore.toBsonDocument(exception.keyPattern()))
                 .append("keyValue", EngineBackedCommandStore.toBsonDocument(exception.keyValue()));
     }

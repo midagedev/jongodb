@@ -21,7 +21,7 @@ Source artifact: `build/reports/r2-compatibility/r2-support-manifest.json`.
 | `query.elemMatch-all-regex` | query | Supported | Array and regex operators |
 | `query.expr-subset` | query | Partial | Evaluates with the aggregation expression set (BSON type-order comparisons); operators outside that set fail fast |
 | `aggregation.match-project-group` | aggregation | Supported | Tier-1 pipeline stages, analytics accumulators, and `$unwind.includeArrayIndex` |
-| `aggregation.lookup-union-facet` | aggregation | Partial | Tier-2 subset without full expression parity (includes minimal `$graphLookup` and `$setWindowFields` option subsets) |
+| `aggregation.lookup-union-facet` | aggregation | Partial | `$lookup`, `$unionWith`, `$facet`, `$graphLookup`, `$bucket`/`$bucketAuto`, `$densify`/`$fill`, `$redact`, `$sample`, `$documents`, `$merge`/`$out`, and `$setWindowFields` with document and range windows; `$derivative`/`$integral`/`$expMovingAvg`/covariance window functions fail fast |
 | `aggregation.expression-operators` | aggregation | Partial | Conditional/`$switch`, variables (`$let`/`$map`/`$filter`/`$reduce`), array, set, arithmetic, conversion, string/regex, date, and object operators; `$function`/`$accumulator` and other unlisted operators fail fast |
 | `index.unique-sparse-partial` | index | Supported | Unique/sparse/partial |
 | `index.collation-metadata` | index | Supported | Collation metadata round-trip |

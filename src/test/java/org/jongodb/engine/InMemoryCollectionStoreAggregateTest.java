@@ -144,7 +144,7 @@ class InMemoryCollectionStoreAggregateTest {
                 new Document("$set", new Document("city", "$profile.city").append("marker", 1)),
                 new Document("$unset", "legacy"),
                 new Document("$unset", List.of("profile.zip")),
-                new Document("$unset", new Document("marker", true))));
+                new Document("$unset", "marker")));
 
         assertEquals(1, aggregated.size());
         final Document first = aggregated.get(0);
