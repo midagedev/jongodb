@@ -323,7 +323,7 @@ Details:
 ## Known Limitations
 
 - partial query and aggregation parity
-- indexes enforce constraints (unique, sparse, partial, TTL) but are never used to plan queries: every read is a collection scan, so query time grows with collection size (see the 20,000-document row in the measurements above)
+- indexes enforce constraints (unique, sparse, partial, TTL), but only an equality or `$in` condition on `_id` or another single-field unique index is looked up directly; every other read is a collection scan, so its time grows with collection size (see the 20,000-document row in the measurements above)
 - collation and TTL runtime semantics are subset-only, not full server parity
 - update operators outside the set listed in `docs/COMPATIBILITY.md` are rejected
 - no multi-node replica-set or sharded topology semantics

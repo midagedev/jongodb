@@ -55,7 +55,7 @@ public final class CreateIndexesCommandHandler implements CommandHandler {
         try {
             result = store.createIndexes(database, collection, List.copyOf(indexes));
         } catch (final DuplicateKeyException exception) {
-            return CommandErrors.duplicateKey(exception.getMessage());
+            return CommandErrors.duplicateKey(exception);
         } catch (final InMemoryCollectionStore.IndexConflictException exception) {
             if (exception.code() == 86) {
                 return CommandErrors.indexKeySpecsConflict(exception.getMessage());

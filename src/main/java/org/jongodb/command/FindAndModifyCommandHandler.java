@@ -159,7 +159,7 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
                     outcome.upsertedId(),
                     Projection.apply(raw, projection, query));
         } catch (final DuplicateKeyException exception) {
-            return CommandErrors.duplicateKey(exception.getMessage());
+            return CommandErrors.duplicateKey(exception);
         } catch (final Projection.Failure failure) {
             return FindCommandHandler.projectionError(failure);
         } catch (final DocumentValidationException exception) {

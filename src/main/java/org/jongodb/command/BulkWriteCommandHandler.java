@@ -332,8 +332,10 @@ public final class BulkWriteCommandHandler implements CommandHandler {
         if (message != null && message.isString()) {
             writeError.append("errmsg", message.asString());
         }
-        if (source.containsKey("errInfo")) {
-            writeError.append("errInfo", source.get("errInfo"));
+        for (final String detail : List.of("errInfo", "keyPattern", "keyValue")) {
+            if (source.containsKey(detail)) {
+                writeError.append(detail, source.get(detail));
+            }
         }
         return writeError;
     }

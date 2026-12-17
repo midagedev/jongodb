@@ -60,6 +60,7 @@ public final class InMemoryEngineStore implements EngineStore {
     }
 
     private InMemoryCollectionStore attach(final Namespace namespace, final InMemoryCollectionStore store) {
+        store.setNamespace(namespace);
         if (changeLog != null) {
             store.attachChangeLog(namespace, changeLog);
         }

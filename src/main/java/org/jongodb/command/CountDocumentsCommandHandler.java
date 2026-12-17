@@ -3,7 +3,6 @@ package org.jongodb.command;
 import java.util.List;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
-import org.bson.BsonInt64;
 import org.bson.BsonValue;
 import org.jongodb.engine.CollationSupport;
 
@@ -87,7 +86,7 @@ public final class CountDocumentsCommandHandler implements CommandHandler {
         final long count = limit > 0 ? Math.min(limit, available) : available;
 
         return new BsonDocument()
-                .append("n", new BsonInt64(count))
+                .append("n", CommandErrors.count(count))
                 .append("ok", new BsonDouble(1.0));
     }
 

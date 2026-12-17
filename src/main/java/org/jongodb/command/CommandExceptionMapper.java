@@ -15,7 +15,7 @@ final class CommandExceptionMapper {
     /** Error of one write statement; anything unexpected is rethrown. */
     static BsonDocument fromWriteFailure(final RuntimeException exception) {
         if (exception instanceof DuplicateKeyException duplicate) {
-            return CommandErrors.duplicateKey(duplicate.getMessage());
+            return CommandErrors.duplicateKey(duplicate);
         }
         if (exception instanceof DocumentValidationException invalid) {
             return CommandErrors.documentValidationFailure(invalid);

@@ -200,7 +200,7 @@ class CommandDispatcherE2ETest {
                 "{\"countDocuments\":\"users\",\"$db\":\"app\",\"filter\":{\"role\":\"member\"}}"));
 
         assertEquals(1.0, response.get("ok").asNumber().doubleValue());
-        assertEquals(3L, response.getInt64("n").getValue());
+        assertEquals(3L, response.getInt32("n").getValue());
         assertEquals("app", store.lastFindDatabase);
         assertEquals("users", store.lastFindCollection);
         assertEquals(
@@ -222,7 +222,7 @@ class CommandDispatcherE2ETest {
                 "{\"countDocuments\":\"users\",\"$db\":\"app\",\"filter\":{},\"skip\":1,\"limit\":2}"));
 
         assertEquals(1.0, response.get("ok").asNumber().doubleValue());
-        assertEquals(2L, response.getInt64("n").getValue());
+        assertEquals(2L, response.getInt32("n").getValue());
     }
 
     @Test
@@ -235,7 +235,7 @@ class CommandDispatcherE2ETest {
                 "{\"countDocuments\":\"users\",\"$db\":\"app\",\"query\":{\"role\":\"member\"}}"));
 
         assertEquals(1.0, response.get("ok").asNumber().doubleValue());
-        assertEquals(1L, response.getInt64("n").getValue());
+        assertEquals(1L, response.getInt32("n").getValue());
         assertEquals("member", store.lastFindFilter.getString("role").getValue());
     }
 
@@ -252,7 +252,7 @@ class CommandDispatcherE2ETest {
                 "{\"count\":\"users\",\"$db\":\"app\",\"query\":{\"role\":\"member\"},\"skip\":1,\"limit\":1}"));
 
         assertEquals(1.0, response.get("ok").asNumber().doubleValue());
-        assertEquals(1L, response.getInt64("n").getValue());
+        assertEquals(1L, response.getInt32("n").getValue());
         assertEquals("member", store.lastFindFilter.getString("role").getValue());
 
         final BsonDocument mixedCase = dispatcher.dispatch(BsonDocument.parse(
@@ -272,12 +272,12 @@ class CommandDispatcherE2ETest {
         final BsonDocument hugeSkipResponse = dispatcher.dispatch(BsonDocument.parse(
                 "{\"count\":\"users\",\"$db\":\"app\",\"query\":{},\"skip\":{\"$numberLong\":\"2147483648\"}}"));
         assertEquals(1.0, hugeSkipResponse.get("ok").asNumber().doubleValue());
-        assertEquals(0L, hugeSkipResponse.getInt64("n").getValue());
+        assertEquals(0L, hugeSkipResponse.getInt32("n").getValue());
 
         final BsonDocument hugeLimitResponse = dispatcher.dispatch(BsonDocument.parse(
                 "{\"count\":\"users\",\"$db\":\"app\",\"query\":{},\"skip\":1,\"limit\":{\"$numberLong\":\"9223372036854775807\"}}"));
         assertEquals(1.0, hugeLimitResponse.get("ok").asNumber().doubleValue());
-        assertEquals(2L, hugeLimitResponse.getInt64("n").getValue());
+        assertEquals(2L, hugeLimitResponse.getInt32("n").getValue());
     }
 
     @Test
@@ -1806,11 +1806,11 @@ class CommandDispatcherE2ETest {
 
         final BsonDocument outsideCount = dispatcher.dispatch(
                 BsonDocument.parse("{\"countDocuments\":\"users\",\"$db\":\"app\",\"filter\":{}}"));
-        assertEquals(0L, outsideCount.getInt64("n").getValue());
+        assertEquals(0L, outsideCount.getInt32("n").getValue());
 
         final BsonDocument transactionalCount = dispatcher.dispatch(BsonDocument.parse(
                 "{\"countDocuments\":\"users\",\"$db\":\"app\",\"filter\":{},\"lsid\":{\"id\":\"session-c1\"},\"txnNumber\":1,\"autocommit\":false}"));
-        assertEquals(1L, transactionalCount.getInt64("n").getValue());
+        assertEquals(1L, transactionalCount.getInt32("n").getValue());
     }
 
     @Test

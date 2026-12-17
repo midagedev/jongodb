@@ -129,6 +129,10 @@ public final class CollationSupport {
         }
 
         /** Hash consistent with {@link #compareStrings}: strings that compare equal hash equally. */
+        boolean isSimple() {
+            return simpleBinary;
+        }
+
         public int equalityHash(final String value) {
             return simpleBinary ? value.hashCode() : collator.getCollationKey(value).hashCode();
         }

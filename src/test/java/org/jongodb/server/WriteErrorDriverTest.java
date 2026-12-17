@@ -66,6 +66,26 @@ class WriteErrorDriverTest {
     }
 
     @Test
+    void duplicateKeyNamesCollectionIndexAndKey() {
+        final MongoWriteException error =
+                assertThrows(MongoWriteException.class, () -> users.insertOne(new Document("_id", 9).append("email", "a")));
+        assertEquals(
+                "E11000 duplicate key error collection: app.users index: email_1 dup key: { email: \"a\" }",
+                error.getError().getMessage());
+        final Document command = client.getDatabase("app").runCommand(
+                new Document("insert", "users").append("documents", List.of(new Document("_id", 1))));
+        final Document entry = command.getList("writeErrors", Document.class).get(0);
+        assertEquals(new Document("_id", 1), entry.get("keyPattern"));
+        assertEquals(new Document("_id", 1), entry.get("keyValue"));
+    }
+
+    @Test
+    void multiUpdateKeepsDocumentsUpdatedBeforeTheFailure() {
+        assertEquals(14, writeErrorCode(() -> users.updateMany(new Document(), Updates.inc("n", 1))));
+        assertEquals(2, users.find(Filters.eq(1)).first().getInteger("n"));
+    }
+
+    @Test
     void rejectedUpdatesCarryTheServerCode() {
         assertEquals(14, writeErrorCode(() -> users.updateOne(Filters.eq(2), Updates.inc("n", 1))));
         assertEquals(66, writeErrorCode(() -> users.updateOne(Filters.eq(2), Updates.set("_id", 9))));

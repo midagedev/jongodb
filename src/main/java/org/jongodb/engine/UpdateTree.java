@@ -2,11 +2,14 @@ package org.jongodb.engine;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.function.Predicate;
 import org.bson.Document;
+import org.bson.types.ObjectId;
 
 /**
  * The paths of one update document as a tree, like the server keeps them: conflicting paths are found while the tree
@@ -404,6 +407,15 @@ final class UpdateTree {
         if (value instanceof List<?> list) {
             return list.isEmpty() ? "[]" : "[ " + String.join(", ", list.stream().map(UpdateTree::describe).toList())
                     + " ]";
+        }
+        if (value instanceof ObjectId) {
+            return "ObjectId('" + value + "')";
+        }
+        if (value instanceof Date date) {
+            return "new Date(" + date.getTime() + ")";
+        }
+        if (value instanceof UUID) {
+            return "UUID(\"" + value + "\")";
         }
         return value instanceof String text ? '"' + text + '"' : String.valueOf(value);
     }

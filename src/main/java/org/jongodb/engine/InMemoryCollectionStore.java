@@ -3,6 +3,7 @@ package org.jongodb.engine;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.bson.BsonRegularExpression;
@@ -23,6 +25,8 @@ import org.bson.types.ObjectId;
  */
 public final class InMemoryCollectionStore implements CollectionStore {
     private final List<Document> documents = new ArrayList<>();
+    private final UniqueIndexes uniqueIndexes = new UniqueIndexes();
+    private String fullName;
     private final Map<String, IndexMetadata> indexesByName = new LinkedHashMap<>();
     private final Clock clock;
     private ValidationOptions validation = ValidationOptions.NONE;
@@ -49,6 +53,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
     private InMemoryCollectionStore(final InMemoryCollectionStore source) {
         this.clock = source.clock;
+        this.fullName = source.fullName;
         this.validation = source.validation;
         for (final Document sourceDocument : source.documents) {
             this.documents.add(DocumentCopies.copy(sourceDocument));
@@ -72,6 +77,11 @@ public final class InMemoryCollectionStore implements CollectionStore {
         }
     }
 
+    /** Names the collection in duplicate key errors. */
+    synchronized void setNamespace(final Namespace namespace) {
+        this.fullName = namespace.toString();
+    }
+
     synchronized void attachChangeLog(final Namespace namespace, final ChangeEventLog log) {
         this.changeNamespace = Objects.requireNonNull(namespace, "namespace");
         this.changeLog = Objects.requireNonNull(log, "log");
@@ -92,7 +102,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
         final List<Document> copiedDocuments = copyDocuments(state.documents());
         final Map<String, IndexMetadata> copiedIndexes = toIndexMetadataMap(state.indexes());
-        validateUniqueConstraints(copiedDocuments, copiedIndexes.values());
+        UniqueIndexes.requireUnique(fullName, copiedDocuments, copiedIndexes.values());
 
         if (changeLog != null) {
             changeLog.recordStateChange(changeNamespace, documents, copiedDocuments);
@@ -101,6 +111,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         documents.addAll(copiedDocuments);
         indexesByName.clear();
         indexesByName.putAll(copiedIndexes);
+        uniqueIndexes.invalidate();
         validation = state.validation();
     }
 
@@ -175,12 +186,27 @@ public final class InMemoryCollectionStore implements CollectionStore {
         if (!bypassDocumentValidation) {
             requireValid(copiedDocuments);
         }
-        validateUniqueAdditions(this.documents, copiedDocuments, indexesByName.values());
+        addAll(copiedDocuments);
+    }
 
-        this.documents.addAll(copiedDocuments);
-        for (final Document inserted : copiedDocuments) {
-            recordInsert(inserted);
+    /** Adds all documents, or none if one of them violates an index. */
+    private void addAll(final List<Document> additions) {
+        int accepted = 0;
+        try {
+            for (final Document document : additions) {
+                uniqueIndexes.requireInsertable(fullName, document, null, documents, indexesByName.values());
+                uniqueIndexes.added(document, indexesByName.values());
+                accepted++;
+            }
+        } finally {
+            if (accepted < additions.size()) {
+                for (final Document document : additions.subList(0, accepted)) {
+                    uniqueIndexes.removed(document, indexesByName.values());
+                }
+            }
         }
+        documents.addAll(additions);
+        additions.forEach(this::recordInsert);
     }
 
     @Override
@@ -189,11 +215,12 @@ public final class InMemoryCollectionStore implements CollectionStore {
         if (!bypassDocumentValidation) {
             requireValid(copiedDocuments);
         }
-        validateUniqueConstraints(copiedDocuments, indexesByName.values());
+        UniqueIndexes.requireUnique(fullName, copiedDocuments, indexesByName.values());
 
         this.documents.forEach(this::recordDelete);
         this.documents.clear();
         this.documents.addAll(copiedDocuments);
+        uniqueIndexes.invalidate();
         copiedDocuments.forEach(this::recordInsert);
     }
 
@@ -228,7 +255,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
                 merged.set(position, candidate);
             }
         }
-        validateUniqueConstraints(merged, indexesByName.values());
+        UniqueIndexes.requireUnique(fullName, merged, indexesByName.values());
 
         for (int position = 0; position < merged.size(); position++) {
             final Document before = position < this.documents.size() ? this.documents.get(position) : null;
@@ -241,6 +268,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         }
         this.documents.clear();
         this.documents.addAll(merged);
+        uniqueIndexes.invalidate();
         if (rejected != null) {
             throw rejected;
         }
@@ -355,10 +383,11 @@ public final class InMemoryCollectionStore implements CollectionStore {
                             uniqueFieldPaths));
         }
 
-        validateUniqueConstraints(documents, candidateIndexes.values());
+        UniqueIndexes.requireUnique(fullName, documents, candidateIndexes.values());
 
         indexesByName.clear();
         indexesByName.putAll(candidateIndexes);
+        uniqueIndexes.invalidate();
         return new CreateIndexesResult(numIndexesBefore, indexesByName.size());
     }
 
@@ -387,6 +416,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
                 indexesByName.remove(name);
             }
         }
+        uniqueIndexes.invalidate();
     }
 
     @Override
@@ -522,15 +552,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             UpsertSeed.rejectExpr(effectiveFilter);
         }
 
-        final List<Document> matchedDocuments = new ArrayList<>();
-        for (final Document document : documents) {
-            if (QueryMatcher.matches(document, effectiveFilter, options.filterCollation())) {
-                matchedDocuments.add(document);
-                if (!multi) {
-                    break;
-                }
-            }
-        }
+        final List<Document> matchedDocuments = matching(effectiveFilter, options.filterCollation(), !multi);
 
         if (matchedDocuments.isEmpty()) {
             if (!upsert) {
@@ -539,59 +561,42 @@ public final class InMemoryCollectionStore implements CollectionStore {
             return applyUpsert(effectiveFilter, parsedUpdate, options.bypassDocumentValidation());
         }
 
-        final IdentityHashMap<Document, UpdatePreview> previewsByDocument = new IdentityHashMap<>(matchedDocuments.size());
+        int modifiedCount = 0;
         for (final Document document : matchedDocuments) {
-            final Document previewDocument = DocumentCopies.copy(document);
+            final Document updated = DocumentCopies.copy(document);
             final String matchedIndex = parsedUpdate.positional()
                     ? PositionalMatch.find(
                             document,
                             options.selectedBy() == null ? effectiveFilter : options.selectedBy(),
                             options.collation())
                     : null;
-            final boolean modified = UpdateApplier.apply(previewDocument, parsedUpdate, matchedIndex);
-            previewsByDocument.put(document, new UpdatePreview(previewDocument, modified));
+            if (UpdateApplier.apply(updated, parsedUpdate, matchedIndex)) {
+                replaceStored(document, updated, parsedUpdate.replacementStyle(), options.bypassDocumentValidation());
+                modifiedCount++;
+            }
         }
-        return applyPreviews(
-                matchedDocuments, previewsByDocument, parsedUpdate.replacementStyle(), options.bypassDocumentValidation());
+        return new UpdateManyResult(matchedDocuments.size(), modifiedCount);
     }
 
-    private UpdateManyResult applyPreviews(
-            final List<Document> matchedDocuments,
-            final IdentityHashMap<Document, UpdatePreview> previewsByDocument,
+    /**
+     * Changes one stored document. Like the server, an update of several documents changes them one after the other: a
+     * failure leaves those before it updated, and a key freed by a later document is not free yet.
+     */
+    private void replaceStored(
+            final Document stored,
+            final Document updated,
             final boolean replacement,
             final boolean bypassDocumentValidation) {
-        // The server updates one document at a time: those before a rejected one stay updated.
-        DocumentValidationException rejected = null;
-        final List<Document> modifiedDocuments = new ArrayList<>(matchedDocuments.size());
-        for (final Document document : matchedDocuments) {
-            final UpdatePreview preview = previewsByDocument.get(document);
-            if (rejected == null
-                    && preview.modified()
-                    && !bypassDocumentValidation
-                    && rejectsWrite(document, preview.updatedDocument())) {
-                rejected = CollectionValidator.failure(validation.validator(), preview.updatedDocument());
-            }
-            if (rejected != null) {
-                previewsByDocument.remove(document);
-            } else if (preview.modified()) {
-                modifiedDocuments.add(document);
-            }
+        if (!bypassDocumentValidation && rejectsWrite(stored, updated)) {
+            throw CollectionValidator.failure(validation.validator(), updated);
         }
-
-        if (!modifiedDocuments.isEmpty()) {
-            validateUniqueAfterUpdate(documents, previewsByDocument, indexesByName.values());
-        }
-
-        for (final Document document : modifiedDocuments) {
-            final Document before = changeLog == null ? null : DocumentCopies.copy(document);
-            document.clear();
-            document.putAll(previewsByDocument.get(document).updatedDocument());
-            recordUpdate(before, document, replacement);
-        }
-        if (rejected != null) {
-            throw rejected;
-        }
-        return new UpdateManyResult(matchedDocuments.size(), modifiedDocuments.size());
+        uniqueIndexes.requireInsertable(fullName, updated, stored, documents, indexesByName.values());
+        final Document before = changeLog == null ? null : DocumentCopies.copy(stored);
+        uniqueIndexes.removed(stored, indexesByName.values());
+        stored.clear();
+        stored.putAll(updated);
+        uniqueIndexes.added(stored, indexesByName.values());
+        recordUpdate(before, stored, replacement);
     }
 
     @Override
@@ -638,15 +643,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             throw new IllegalArgumentException("update pipeline must not be empty");
         }
 
-        final List<Document> matchedDocuments = new ArrayList<>();
-        for (final Document document : documents) {
-            if (QueryMatcher.matches(document, effectiveFilter, options.filterCollation())) {
-                matchedDocuments.add(document);
-                if (!multi) {
-                    break;
-                }
-            }
-        }
+        final List<Document> matchedDocuments = matching(effectiveFilter, options.filterCollation(), !multi);
 
         if (matchedDocuments.isEmpty()) {
             if (!upsert) {
@@ -655,14 +652,15 @@ public final class InMemoryCollectionStore implements CollectionStore {
             return applyPipelineUpsert(effectiveFilter, effectivePipeline, options.bypassDocumentValidation());
         }
 
-        final IdentityHashMap<Document, UpdatePreview> previewsByDocument =
-                new IdentityHashMap<>(matchedDocuments.size());
+        int modifiedCount = 0;
         for (final Document document : matchedDocuments) {
             final Document updated = applyPipelineToDocument(document, effectivePipeline);
-            final boolean modified = !Objects.deepEquals(document, updated);
-            previewsByDocument.put(document, new UpdatePreview(updated, modified));
+            if (!UpdateApplier.identical(document, updated)) {
+                replaceStored(document, updated, false, options.bypassDocumentValidation());
+                modifiedCount++;
+            }
         }
-        return applyPreviews(matchedDocuments, previewsByDocument, false, options.bypassDocumentValidation());
+        return new UpdateManyResult(matchedDocuments.size(), modifiedCount);
     }
 
     private static Document applyPipelineToDocument(
@@ -688,9 +686,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         if (!bypassDocumentValidation) {
             requireValid(List.of(upsertedDocument));
         }
-        validateUniqueAdditions(documents, List.of(upsertedDocument), indexesByName.values());
-        documents.add(upsertedDocument);
-        recordInsert(upsertedDocument);
+        addAll(List.of(upsertedDocument));
         return new UpdateManyResult(0, 0, DocumentCopies.copyAny(upsertedDocument.get("_id")));
     }
 
@@ -716,28 +712,41 @@ public final class InMemoryCollectionStore implements CollectionStore {
         Document effectiveFilter = filter == null ? new Document() : DocumentCopies.copy(filter);
         QueryMatcher.validate(effectiveFilter);
 
-        long deletedCount = 0;
-        Iterator<Document> iterator = documents.iterator();
-        while (iterator.hasNext()) {
-            Document document = iterator.next();
-            if (QueryMatcher.matches(document, effectiveFilter, collation)) {
-                iterator.remove();
-                deletedCount++;
-                recordDelete(document);
-            }
-        }
-
-        return new DeleteManyResult(deletedCount, deletedCount);
+        final List<Document> deleted = matching(effectiveFilter, collation, false);
+        removeStored(deleted);
+        return new DeleteManyResult(deleted.size(), deleted.size());
     }
 
     private List<Document> copyMatchingDocuments(final Document filter, final CollationSupport.Config collation) {
-        List<Document> matches = new ArrayList<>();
-        for (Document document : documents) {
+        return copyDocuments(matching(filter, collation, false));
+    }
+
+    /** The stored documents themselves, not copies. */
+    private List<Document> matching(
+            final Document filter, final CollationSupport.Config collation, final boolean firstOnly) {
+        final List<Document> matches = new ArrayList<>();
+        for (final Document document : uniqueIndexes.candidates(filter, collation, documents, indexesByName.values())) {
             if (QueryMatcher.matches(document, filter, collation)) {
-                matches.add(DocumentCopies.copy(document));
+                matches.add(document);
+                if (firstOnly) {
+                    break;
+                }
             }
         }
         return matches;
+    }
+
+    private void removeStored(final List<Document> removed) {
+        if (removed.isEmpty()) {
+            return;
+        }
+        final Set<Document> remaining = Collections.newSetFromMap(new IdentityHashMap<>());
+        remaining.addAll(removed);
+        documents.removeIf(remaining::contains);
+        for (final Document document : removed) {
+            uniqueIndexes.removed(document, indexesByName.values());
+            recordDelete(document);
+        }
     }
 
     private void pruneExpiredDocuments() {
@@ -747,17 +756,16 @@ public final class InMemoryCollectionStore implements CollectionStore {
         }
 
         final long nowMillis = clock.millis();
-        final Iterator<Document> iterator = documents.iterator();
-        while (iterator.hasNext()) {
-            final Document document = iterator.next();
+        final List<Document> expired = new ArrayList<>();
+        for (final Document document : documents) {
             for (final TtlRule ttlRule : ttlRules) {
                 if (ttlRule.isExpired(document, nowMillis)) {
-                    iterator.remove();
-                    recordDelete(document);
+                    expired.add(document);
                     break;
                 }
             }
         }
+        removeStored(expired);
     }
 
     private void recordInsert(final Document document) {
@@ -817,10 +825,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         if (!bypassDocumentValidation) {
             requireValid(List.of(upsertedDocument));
         }
-        validateUniqueAdditions(documents, List.of(upsertedDocument), indexesByName.values());
-
-        documents.add(upsertedDocument);
-        recordInsert(upsertedDocument);
+        addAll(List.of(upsertedDocument));
         return new UpdateManyResult(0, 0, DocumentCopies.copyAny(upsertedDocument.get("_id")));
     }
 
@@ -921,228 +926,6 @@ public final class InMemoryCollectionStore implements CollectionStore {
             fieldPaths.add(fieldPath);
         }
         return List.copyOf(fieldPaths);
-    }
-
-    /** Checks every unique index over the whole candidate collection; used where no prior state can be trusted. */
-    private static void validateUniqueConstraints(
-            final List<Document> candidateDocuments, final Iterable<IndexMetadata> indexes) {
-        for (final IndexMetadata index : indexes) {
-            requireIndexable(candidateDocuments, index);
-            if (!enforcesUniqueness(index)) {
-                continue;
-            }
-            final CollationSupport.Config collation = indexCollation(index);
-            final UniqueKeyBuckets seen = new UniqueKeyBuckets();
-            for (final Document document : candidateDocuments) {
-                final List<UniqueValueKey> keys = uniqueKeysOf(document, index, collation, -1);
-                final UniqueValueKey duplicate = seen.firstEqual(keys);
-                if (duplicate != null) {
-                    throw new DuplicateKeyException(duplicateKeyMessage(index, duplicate.values));
-                }
-                seen.addAll(keys);
-            }
-        }
-    }
-
-    /**
-     * Stored documents already satisfy every unique index, so only the additions are checked: against the stored
-     * documents and against each other. The violation reported is the one a full scan of stored-then-added documents
-     * would hit first — the earliest addition with a key equal to one before it. Keys of one document never collide
-     * with each other.
-     */
-    private static void validateUniqueAdditions(
-            final List<Document> stored, final List<Document> additions, final Iterable<IndexMetadata> indexes) {
-        for (final IndexMetadata index : indexes) {
-            requireIndexable(additions, index);
-            if (!enforcesUniqueness(index)) {
-                continue;
-            }
-            final CollationSupport.Config collation = indexCollation(index);
-            final UniqueKeyBuckets added = new UniqueKeyBuckets();
-            UniqueValueKey violation = null;
-            int violationPosition = Integer.MAX_VALUE;
-            for (int position = 0; position < additions.size(); position++) {
-                final List<UniqueValueKey> keys = uniqueKeysOf(additions.get(position), index, collation, position);
-                if (violation == null) {
-                    violation = added.firstEqual(keys);
-                    if (violation != null) {
-                        violationPosition = position;
-                    }
-                }
-                added.addAll(keys);
-            }
-            if (!added.isEmpty()) {
-                for (final Document document : stored) {
-                    for (final UniqueValueKey key : uniqueKeysOf(document, index, collation, -1)) {
-                        for (final UniqueValueKey addition : added.sameHash(key)) {
-                            if (addition.position < violationPosition && addition.equals(key)) {
-                                violation = addition;
-                                violationPosition = addition.position;
-                            }
-                        }
-                    }
-                }
-            }
-            if (violation != null) {
-                throw new DuplicateKeyException(duplicateKeyMessage(index, violation.values));
-            }
-        }
-    }
-
-    /**
-     * Unmodified documents already satisfy every unique index, so only the modified documents are checked. The
-     * violation reported is the one a full scan of the updated collection would hit first — the earliest document,
-     * in collection order, with a key equal to one before it — which may be an unmodified document after a modified
-     * one.
-     */
-    private static void validateUniqueAfterUpdate(
-            final List<Document> documents,
-            final Map<Document, UpdatePreview> previewsByDocument,
-            final Iterable<IndexMetadata> indexes) {
-        for (final IndexMetadata index : indexes) {
-            for (final UpdatePreview preview : previewsByDocument.values()) {
-                if (preview.modified()) {
-                    requireIndexable(List.of(preview.updatedDocument()), index);
-                }
-            }
-            if (!enforcesUniqueness(index)) {
-                continue;
-            }
-            final CollationSupport.Config collation = indexCollation(index);
-            final UniqueKeyBuckets modified = new UniqueKeyBuckets();
-            UniqueValueKey violation = null;
-            int violationPosition = Integer.MAX_VALUE;
-            for (int position = 0; position < documents.size(); position++) {
-                final UpdatePreview preview = previewsByDocument.get(documents.get(position));
-                if (preview == null || !preview.modified()) {
-                    continue;
-                }
-                final List<UniqueValueKey> keys = uniqueKeysOf(preview.updatedDocument(), index, collation, position);
-                if (violation == null) {
-                    violation = modified.firstEqual(keys);
-                    if (violation != null) {
-                        violationPosition = position;
-                    }
-                }
-                modified.addAll(keys);
-            }
-            if (!modified.isEmpty()) {
-                for (int position = 0; position < violationPosition && position < documents.size(); position++) {
-                    final Document document = documents.get(position);
-                    final UpdatePreview preview = previewsByDocument.get(document);
-                    if (preview != null && preview.modified()) {
-                        continue;
-                    }
-                    for (final UniqueValueKey key : uniqueKeysOf(document, index, collation, position)) {
-                        for (final UniqueValueKey changed : modified.sameHash(key)) {
-                            final int later = Math.max(position, changed.position);
-                            if (later < violationPosition && changed.equals(key)) {
-                                violation = later == position ? key : changed;
-                                violationPosition = later;
-                            }
-                        }
-                    }
-                }
-            }
-            if (violation != null) {
-                throw new DuplicateKeyException(duplicateKeyMessage(index, violation.values));
-            }
-        }
-    }
-
-    private static void requireIndexable(final List<Document> documents, final IndexMetadata index) {
-        if (index.key().size() < 2) {
-            return;
-        }
-        for (final Document document : documents) {
-            if (index.partialFilterExpression() == null
-                    || QueryMatcher.matches(document, index.partialFilterExpression())) {
-                IndexKeyPaths.rejectParallelArrays(document, index.key().keySet());
-            }
-        }
-    }
-
-    private static boolean enforcesUniqueness(final IndexMetadata index) {
-        return index.unique() && !index.uniqueFieldPaths().isEmpty();
-    }
-
-    private static CollationSupport.Config indexCollation(final IndexMetadata index) {
-        return index.collation() == null
-                ? CollationSupport.Config.simple()
-                : CollationSupport.Config.fromDocument(index.collation());
-    }
-
-    /**
-     * Returns the document's index keys: one per element of an array met along a key path (multikey), the cartesian
-     * product across the paths of a compound index. Empty when the document is outside the index (partial filter),
-     * and a sparse index drops every key whose fields are all missing.
-     */
-    private static List<UniqueValueKey> uniqueKeysOf(
-            final Document document,
-            final IndexMetadata index,
-            final CollationSupport.Config collation,
-            final int position) {
-        if (index.partialFilterExpression() != null
-                && !QueryMatcher.matches(document, index.partialFilterExpression(), collation)) {
-            return List.of();
-        }
-        final List<String> paths = index.uniqueFieldPaths();
-        final List<List<Object>> pathValues = new ArrayList<>(paths.size());
-        for (final String path : paths) {
-            pathValues.add(IndexKeyPaths.values(document, path));
-        }
-        final List<UniqueValueKey> keys = new ArrayList<>(1);
-        appendKeyCombinations(pathValues, 0, new Object[paths.size()], index.sparse(), collation, position, keys);
-        return keys;
-    }
-
-    private static void appendKeyCombinations(
-            final List<List<Object>> pathValues,
-            final int depth,
-            final Object[] combination,
-            final boolean sparse,
-            final CollationSupport.Config collation,
-            final int position,
-            final List<UniqueValueKey> keys) {
-        if (depth == pathValues.size()) {
-            final Object[] values = new Object[combination.length];
-            boolean allMissing = true;
-            for (int i = 0; i < combination.length; i++) {
-                if (combination[i] == IndexKeyPaths.MISSING) {
-                    values[i] = null;
-                } else {
-                    values[i] = combination[i];
-                    allMissing = false;
-                }
-            }
-            if (!(sparse && allMissing)) {
-                keys.add(new UniqueValueKey(values, collation, position));
-            }
-            return;
-        }
-        for (final Object value : pathValues.get(depth)) {
-            combination[depth] = value;
-            appendKeyCombinations(pathValues, depth + 1, combination, sparse, collation, position, keys);
-        }
-    }
-
-    private static String duplicateKeyMessage(final IndexMetadata index, final Object[] duplicateValues) {
-        final StringBuilder duplicateKeyBuilder = new StringBuilder();
-        for (int i = 0; i < index.uniqueFieldPaths().size(); i++) {
-            if (i > 0) {
-                duplicateKeyBuilder.append(", ");
-            }
-            final Object value = duplicateValues[i];
-            duplicateKeyBuilder
-                    .append(index.uniqueFieldPaths().get(i))
-                    .append(": ")
-                    .append(value instanceof String ? "\"" + value + "\"" : String.valueOf(value));
-        }
-        return "E11000 duplicate key error index: "
-                + index.name()
-                + " dup key: { "
-                + duplicateKeyBuilder
-                + " }";
     }
 
     private static Object resolvePathValue(final Document document, final String path) {
@@ -1396,8 +1179,6 @@ public final class InMemoryCollectionStore implements CollectionStore {
         return byName;
     }
 
-    private record UpdatePreview(Document updatedDocument, boolean modified) {}
-
     private record TtlRule(String fieldPath, long expireAfterMillis) {
         private boolean isExpired(final Document document, final long nowMillis) {
             final Long fieldMillis = dateLikeMillis(resolvePathValue(document, fieldPath));
@@ -1413,142 +1194,6 @@ public final class InMemoryCollectionStore implements CollectionStore {
             documents = documents == null ? List.of() : copyDocuments(documents);
             indexes = indexes == null ? List.of() : List.copyOf(indexes);
         }
-    }
-
-    private record IndexMetadata(
-            String name,
-            Document key,
-            boolean unique,
-            boolean sparse,
-            Document partialFilterExpression,
-            Document collation,
-            Long expireAfterSeconds,
-            Document options,
-            List<String> uniqueFieldPaths) {}
-
-    private static final class UniqueValueKey {
-        private final Object[] values;
-        private final CollationSupport.Config collation;
-        private final int position;
-        private final int hash;
-
-        private UniqueValueKey(final Object[] values, final CollationSupport.Config collation, final int position) {
-            this.values = values == null ? new Object[0] : values;
-            this.collation = Objects.requireNonNull(collation, "collation");
-            this.position = position;
-            int combined = 1;
-            for (final Object value : this.values) {
-                combined = 31 * combined + uniqueHash(value, collation);
-            }
-            this.hash = combined;
-        }
-
-        @Override
-        public boolean equals(final Object other) {
-            if (this == other) {
-                return true;
-            }
-            if (!(other instanceof UniqueValueKey that)) {
-                return false;
-            }
-            if (hash != that.hash || values.length != that.values.length) {
-                return false;
-            }
-            for (int i = 0; i < values.length; i++) {
-                if (!uniqueValuesEqual(values[i], that.values[i], collation)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        @Override
-        public int hashCode() {
-            return hash;
-        }
-    }
-
-    /**
-     * Keys grouped by hash; a lookup compares against every key in the bucket with {@link UniqueValueKey#equals},
-     * so the result matches a pairwise scan without relying on that equality being transitive.
-     */
-    private static final class UniqueKeyBuckets {
-        private final Map<Integer, List<UniqueValueKey>> byHash = new HashMap<>();
-
-        void add(final UniqueValueKey key) {
-            byHash.computeIfAbsent(key.hash, ignored -> new ArrayList<>(1)).add(key);
-        }
-
-        List<UniqueValueKey> sameHash(final UniqueValueKey key) {
-            return byHash.getOrDefault(key.hash, List.of());
-        }
-
-        void addAll(final List<UniqueValueKey> keys) {
-            for (final UniqueValueKey key : keys) {
-                add(key);
-            }
-        }
-
-        /** Returns the first of {@code keys} equal to a key already added, or null. */
-        UniqueValueKey firstEqual(final List<UniqueValueKey> keys) {
-            for (final UniqueValueKey key : keys) {
-                for (final UniqueValueKey candidate : sameHash(key)) {
-                    if (candidate.equals(key)) {
-                        return key;
-                    }
-                }
-            }
-            return null;
-        }
-
-        boolean isEmpty() {
-            return byHash.isEmpty();
-        }
-    }
-
-    /**
-     * Hash consistent with {@link #uniqueValuesEqual}: values it treats as equal hash equally. Numbers hash by value
-     * across types (1, 1L, 1.0 and Decimal128 1 collide), every zero — including Decimal128 negative zero, which has
-     * no BigDecimal form — hashes to 0, and strings follow the index collation.
-     */
-    private static int uniqueHash(final Object value, final CollationSupport.Config collation) {
-        if (value == null) {
-            return 0;
-        }
-        if (value instanceof Number number) {
-            return number.doubleValue() == 0.0 ? 0 : MongoValueComparator.hash(number);
-        }
-        if (value instanceof String string) {
-            return collation.equalityHash(string);
-        }
-        if (value instanceof Map<?, ?> map) {
-            int hash = 0;
-            for (final Map.Entry<?, ?> entry : map.entrySet()) {
-                hash += Objects.hashCode(entry.getKey()) ^ uniqueHash(entry.getValue(), collation);
-            }
-            return hash;
-        }
-        if (value instanceof List<?> list) {
-            int hash = 1;
-            for (final Object item : list) {
-                hash = 31 * hash + uniqueHash(item, collation);
-            }
-            return hash;
-        }
-        if (value.getClass().isArray()) {
-            int hash = 1;
-            final int length = java.lang.reflect.Array.getLength(value);
-            for (int index = 0; index < length; index++) {
-                hash = 31 * hash + uniqueHash(java.lang.reflect.Array.get(value, index), collation);
-            }
-            return hash;
-        }
-        return Objects.hashCode(value);
-    }
-
-    private static boolean uniqueValuesEqual(
-            final Object left, final Object right, final CollationSupport.Config collation) {
-        return MongoValueComparator.sameType(left, right) && MongoValueComparator.compare(left, right, collation) == 0;
     }
 
     public static final class IndexConflictException extends RuntimeException {

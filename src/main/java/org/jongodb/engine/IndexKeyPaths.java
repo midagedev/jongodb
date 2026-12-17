@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import org.bson.BsonUndefined;
 
 /**
  * Resolves an index key path the way MongoDB generates multikey index entries: an array met along the path yields
@@ -32,8 +33,8 @@ final class IndexKeyPaths {
         if (index == segments.length) {
             if (current instanceof List<?> list) {
                 if (list.isEmpty()) {
-                    // MongoDB indexes an empty array as `undefined`; treated as null here.
-                    out.add(null);
+                    // Not null: a unique index accepts both [] and null.
+                    out.add(new BsonUndefined());
                 } else {
                     out.addAll(list);
                 }
