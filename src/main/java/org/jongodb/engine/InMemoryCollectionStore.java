@@ -39,7 +39,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         final Document idIndexKey = new Document("_id", 1);
         indexesByName.put(
                 "_id_",
-                new IndexMetadata("_id_", idIndexKey, true, false, null, null, null, List.of("_id")));
+                new IndexMetadata("_id_", idIndexKey, true, false, null, null, null, null, List.of("_id")));
     }
 
     InMemoryCollectionStore(final Clock clock, final ValidationOptions validation) {
@@ -67,6 +67,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
                                     : DocumentCopies.copy(index.partialFilterExpression()),
                             index.collation() == null ? null : DocumentCopies.copy(index.collation()),
                             index.expireAfterSeconds(),
+                            index.options(),
                             List.copyOf(index.uniqueFieldPaths())));
         }
     }
@@ -283,9 +284,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
                 throw new IllegalArgumentException("documents must not contain null");
             }
             final Document copiedDocument = DocumentCopies.copy(document);
-            if (!copiedDocument.containsKey("_id")) {
-                copiedDocument.put("_id", new ObjectId());
-            }
+            putIdFirst(copiedDocument);
             copiedDocuments.add(copiedDocument);
         }
         return copiedDocuments;
@@ -352,6 +351,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
                             partialFilterExpression,
                             collation,
                             index.expireAfterSeconds(),
+                            index.options(),
                             uniqueFieldPaths));
         }
 
@@ -374,7 +374,8 @@ public final class InMemoryCollectionStore implements CollectionStore {
                     metadata.sparse(),
                     metadata.partialFilterExpression(),
                     metadata.collation(),
-                    metadata.expireAfterSeconds()));
+                    metadata.expireAfterSeconds(),
+                    metadata.options()));
         }
         return List.copyOf(listed);
     }
@@ -404,6 +405,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
                         index.partialFilterExpression(),
                         index.collation(),
                         expireAfterSeconds,
+                        index.options(),
                         index.uniqueFieldPaths()));
         return index.expireAfterSeconds();
     }
@@ -925,6 +927,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
     private static void validateUniqueConstraints(
             final List<Document> candidateDocuments, final Iterable<IndexMetadata> indexes) {
         for (final IndexMetadata index : indexes) {
+            requireIndexable(candidateDocuments, index);
             if (!enforcesUniqueness(index)) {
                 continue;
             }
@@ -950,6 +953,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
     private static void validateUniqueAdditions(
             final List<Document> stored, final List<Document> additions, final Iterable<IndexMetadata> indexes) {
         for (final IndexMetadata index : indexes) {
+            requireIndexable(additions, index);
             if (!enforcesUniqueness(index)) {
                 continue;
             }
@@ -996,6 +1000,11 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final Map<Document, UpdatePreview> previewsByDocument,
             final Iterable<IndexMetadata> indexes) {
         for (final IndexMetadata index : indexes) {
+            for (final UpdatePreview preview : previewsByDocument.values()) {
+                if (preview.modified()) {
+                    requireIndexable(List.of(preview.updatedDocument()), index);
+                }
+            }
             if (!enforcesUniqueness(index)) {
                 continue;
             }
@@ -1037,6 +1046,18 @@ public final class InMemoryCollectionStore implements CollectionStore {
             }
             if (violation != null) {
                 throw new DuplicateKeyException(duplicateKeyMessage(index, violation.values));
+            }
+        }
+    }
+
+    private static void requireIndexable(final List<Document> documents, final IndexMetadata index) {
+        if (index.key().size() < 2) {
+            return;
+        }
+        for (final Document document : documents) {
+            if (index.partialFilterExpression() == null
+                    || QueryMatcher.matches(document, index.partialFilterExpression())) {
+                IndexKeyPaths.rejectParallelArrays(document, index.key().keySet());
             }
         }
     }
@@ -1369,6 +1390,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
                             partialFilterExpression,
                             collation,
                             definition.expireAfterSeconds(),
+                            definition.options(),
                             uniqueFieldPaths));
         }
         return byName;
@@ -1401,6 +1423,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             Document partialFilterExpression,
             Document collation,
             Long expireAfterSeconds,
+            Document options,
             List<String> uniqueFieldPaths) {}
 
     private static final class UniqueValueKey {

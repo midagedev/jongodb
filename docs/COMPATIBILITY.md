@@ -23,8 +23,8 @@ Certification context:
 | `aggregate` | Partial | Tier-1/Tier-2 subset plus minimal `$graphLookup`; collation subset applied to `$match`/`$sort`/`$sortByCount` |
 | `getMore` | Supported | Cursor paging; `$changeStream` cursors await new events up to `maxTimeMS` (default 1s) |
 | `killCursors` | Supported | Cursor cancellation |
-| `createIndexes` | Partial | Key metadata accepted; an identical spec is a no-op, a conflicting spec fails with `IndexOptionsConflict` (85) or `IndexKeySpecsConflict` (86); runtime semantics partial |
-| `listIndexes` | Partial | Key, `unique`, `sparse`, `partialFilterExpression`, `collation` with defaults, and `expireAfterSeconds`; `hidden`, text weights, and 2dsphere versions are not reported. A missing collection fails with `NamespaceNotFound` (26) |
+| `createIndexes` | Partial | Specifications are validated with the server's codes (67, 197, 171 for parallel arrays); an identical spec is a no-op, a conflicting spec fails with `IndexOptionsConflict` (85) or `IndexKeySpecsConflict` (86); runtime semantics partial |
+| `listIndexes` | Partial | Key, `unique`, `sparse`, `partialFilterExpression`, `collation` with defaults, `expireAfterSeconds`, `hidden`, text weights, and 2dsphere versions. A missing collection fails with `NamespaceNotFound` (26) |
 | `listCollections` | Partial | Cursor-shaped collection metadata subset for fixture discovery; `options` reports the validation options |
 | `drop` | Partial | A missing collection is not an error, as on MongoDB 7.0 |
 | `dropDatabase` | Partial | Database-scoped cleanup subset |

@@ -71,7 +71,7 @@ public final class DeleteCommandHandler implements CommandHandler {
 
             final BsonValue limitValue = deleteSpec.get("limit");
             if (limitValue == null) {
-                return CommandErrors.typeMismatch("limit must be an integer");
+                return CommandErrors.missingField("delete.deletes.limit");
             }
 
             final Integer limit = readLimit(limitValue);

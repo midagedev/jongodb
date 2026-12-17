@@ -73,10 +73,10 @@ public final class InsertCommandHandler implements CommandHandler {
                 return new BsonDocument()
                         .append("n", new BsonInt32(insertedCount))
                         .append("ok", new BsonDouble(1.0));
-            } catch (final DuplicateKeyException | DocumentValidationException ignored) {
-                // Inserted one by one below to find the documents at fault.
             } catch (final UnsupportedFeatureException exception) {
                 return CommandExceptionMapper.fromIllegalArgument(exception);
+            } catch (final DuplicateKeyException | IllegalArgumentException | DocumentValidationException ignored) {
+                // Inserted one by one below to find the documents at fault.
             }
         }
         return insertOneByOne(target, database, collection, documents, ordered);

@@ -1218,7 +1218,7 @@ public final class SpringCompatibilityMatrixRunner {
                                     "key",
                                     payload("email", 1),
                                     "sparse",
-                                    true,
+                                    false,
                                     "partialFilterExpression",
                                     payload("email", payload("$exists", true)),
                                     "collation",

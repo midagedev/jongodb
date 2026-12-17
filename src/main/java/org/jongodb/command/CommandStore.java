@@ -216,9 +216,10 @@ public interface CommandStore {
             boolean sparse,
             BsonDocument partialFilterExpression,
             BsonDocument collation,
-            Long expireAfterSeconds) {
+            Long expireAfterSeconds,
+            BsonDocument options) {
         public IndexRequest(final String name, final BsonDocument key, final boolean unique) {
-            this(name, key, unique, false, null, null, null);
+            this(name, key, unique, false, null, null, null, null);
         }
 
         public IndexRequest(
@@ -228,7 +229,18 @@ public interface CommandStore {
                 final boolean sparse,
                 final BsonDocument partialFilterExpression,
                 final Long expireAfterSeconds) {
-            this(name, key, unique, sparse, partialFilterExpression, null, expireAfterSeconds);
+            this(name, key, unique, sparse, partialFilterExpression, null, expireAfterSeconds, null);
+        }
+
+        public IndexRequest(
+                final String name,
+                final BsonDocument key,
+                final boolean unique,
+                final boolean sparse,
+                final BsonDocument partialFilterExpression,
+                final BsonDocument collation,
+                final Long expireAfterSeconds) {
+            this(name, key, unique, sparse, partialFilterExpression, collation, expireAfterSeconds, null);
         }
     }
 
@@ -245,7 +257,8 @@ public interface CommandStore {
             boolean sparse,
             BsonDocument partialFilterExpression,
             BsonDocument collation,
-            Long expireAfterSeconds) {
+            Long expireAfterSeconds,
+            BsonDocument options) {
         public IndexMetadata(
                 final String name,
                 final BsonDocument key,
@@ -253,7 +266,18 @@ public interface CommandStore {
                 final boolean sparse,
                 final BsonDocument partialFilterExpression,
                 final Long expireAfterSeconds) {
-            this(name, key, unique, sparse, partialFilterExpression, null, expireAfterSeconds);
+            this(name, key, unique, sparse, partialFilterExpression, null, expireAfterSeconds, null);
+        }
+
+        public IndexMetadata(
+                final String name,
+                final BsonDocument key,
+                final boolean unique,
+                final boolean sparse,
+                final BsonDocument partialFilterExpression,
+                final BsonDocument collation,
+                final Long expireAfterSeconds) {
+            this(name, key, unique, sparse, partialFilterExpression, collation, expireAfterSeconds, null);
         }
     }
 

@@ -100,7 +100,7 @@ public final class FindCommandHandler implements CommandHandler {
             return CommandErrors.typeMismatch("skip must be an integer");
         }
         if (skip < 0) {
-            return negativeOption("skip", skip);
+            return CommandErrors.negativeField("skip", skip);
         }
 
         final BsonValue limitValue = command.get("limit");
@@ -109,7 +109,7 @@ public final class FindCommandHandler implements CommandHandler {
             return CommandErrors.typeMismatch("limit must be an integer");
         }
         if (limit < 0) {
-            return negativeOption("limit", limit);
+            return CommandErrors.negativeField("limit", limit);
         }
 
         final Projection.Parsed projection;
@@ -150,7 +150,7 @@ public final class FindCommandHandler implements CommandHandler {
                 return CommandErrors.typeMismatch("batchSize must be an integer");
             }
             if (parsedBatchSize < 0 || parsedBatchSize > Integer.MAX_VALUE) {
-                return CommandErrors.badValue("batchSize must be a non-negative integer");
+                return CommandErrors.negativeField("batchSize", parsedBatchSize);
             }
             batchSize = parsedBatchSize.intValue();
         }
@@ -206,11 +206,6 @@ public final class FindCommandHandler implements CommandHandler {
             return (long) doubleValue;
         }
         return null;
-    }
-
-    private static BsonDocument negativeOption(final String option, final long value) {
-        return CommandErrors.location(
-                51024, "BSON field '" + option + "' value must be >= 0, actual value '" + value + "'");
     }
 
     private static List<BsonDocument> skipAndLimit(

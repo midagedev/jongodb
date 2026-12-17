@@ -1,6 +1,7 @@
 package org.jongodb.engine;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -71,6 +72,50 @@ final class IndexKeyPaths {
             return;
         }
         out.add(MISSING);
+    }
+
+    /** A compound index cannot hold the combinations of two independent arrays in one document. */
+    static void rejectParallelArrays(final Map<?, ?> document, final Iterable<String> paths) {
+        final List<String[]> segments = new ArrayList<>();
+        for (final String path : paths) {
+            segments.add(path.split("\\.", -1));
+        }
+        rejectParallelArrays(document, segments);
+    }
+
+    private static void rejectParallelArrays(final Map<?, ?> document, final List<String[]> paths) {
+        List<?> array = null;
+        String arrayField = null;
+        final List<String[]> belowArray = new ArrayList<>();
+        for (final String[] path : paths) {
+            Object current = document;
+            int depth = 0;
+            while (depth < path.length && current instanceof Map<?, ?> map) {
+                current = map.get(path[depth++]);
+            }
+            if (!(current instanceof List<?> found)) {
+                continue;
+            }
+            if (array != null && array != found) {
+                throw ServerErrorException.of(
+                        171,
+                        "CannotIndexParallelArrays",
+                        "cannot index parallel arrays [" + path[depth - 1] + "] [" + arrayField + "]");
+            }
+            array = found;
+            arrayField = path[depth - 1];
+            if (depth < path.length) {
+                belowArray.add(Arrays.copyOfRange(path, depth, path.length));
+            }
+        }
+        if (array == null || belowArray.size() < 2) {
+            return;
+        }
+        for (final Object element : array) {
+            if (element instanceof Map<?, ?> map) {
+                rejectParallelArrays(map, belowArray);
+            }
+        }
     }
 
     private static int arrayPosition(final String segment) {

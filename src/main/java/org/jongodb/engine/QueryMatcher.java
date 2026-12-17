@@ -50,7 +50,7 @@ public final class QueryMatcher {
         FilterSyntax.requireValid(filter);
     }
 
-    static boolean matches(Document document, Document filter) {
+    public static boolean matches(Document document, Document filter) {
         Objects.requireNonNull(document, "document");
         Objects.requireNonNull(filter, "filter");
 

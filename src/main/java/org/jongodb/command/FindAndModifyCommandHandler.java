@@ -97,17 +97,20 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
         final BsonValue updateValue = command.get("update");
         if (remove) {
             if (updateValue != null) {
-                return CommandErrors.badValue("update is not allowed when remove=true");
+                return CommandErrors.failedToParse("Cannot specify both an update and remove=true");
             }
-            if (command.containsKey("new")) {
-                return CommandErrors.badValue("new is not allowed when remove=true");
+            if (returnNew) {
+                return CommandErrors.failedToParse("Cannot specify both new=true and remove=true;"
+                        + " 'remove' always returns the deleted document");
             }
-            if (command.containsKey("upsert")) {
-                return CommandErrors.badValue("upsert is not allowed when remove=true");
+            if (upsert) {
+                return CommandErrors.failedToParse("Cannot specify both upsert=true and remove=true ");
             }
         }
         if (!remove && (updateValue == null || (!updateValue.isDocument() && !updateValue.isArray()))) {
-            return CommandErrors.typeMismatch("update must be a document or array");
+            return CommandErrors.failedToParse(updateValue == null
+                    ? "Either an update or remove=true must be specified"
+                    : "Update argument must be either an object or an array");
         }
         final BsonDocument update = updateValue != null && updateValue.isDocument() ? updateValue.asDocument() : null;
         final BsonArray updatePipeline;

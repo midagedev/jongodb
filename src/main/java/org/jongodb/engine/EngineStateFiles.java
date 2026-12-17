@@ -38,6 +38,8 @@ import org.bson.json.JsonWriterSettings;
  * {@code mongodump --gzip} are read too.
  */
 public final class EngineStateFiles {
+    private static final Set<String> INDEX_FIELDS = Set.of(
+            "v", "ns", "key", "name", "unique", "sparse", "partialFilterExpression", "collation", "expireAfterSeconds");
     private static final DocumentCodec CODEC = new DocumentCodec();
     private static final JsonWriterSettings JSON = JsonWriterSettings.builder().outputMode(JsonMode.EXTENDED).build();
     private static final Set<String> SKIPPED_DATABASES = Set.of("admin", "local", "config");
@@ -197,9 +199,16 @@ public final class EngineStateFiles {
                     Boolean.TRUE.equals(index.get("sparse")),
                     index.get("partialFilterExpression", Document.class),
                     index.get("collation", Document.class),
-                    ttl instanceof Number number ? number.longValue() : null));
+                    ttl instanceof Number number ? number.longValue() : null,
+                    readIndexOptions(index)));
         }
         return indexes;
+    }
+
+    private static Document readIndexOptions(final Document index) {
+        final Document options = new Document(index);
+        options.keySet().removeAll(INDEX_FIELDS);
+        return options.isEmpty() ? null : options;
     }
 
     private static Document metadata(final String collection, final InMemoryCollectionStore.CollectionState state) {
@@ -221,6 +230,9 @@ public final class EngineStateFiles {
             }
             if (index.expireAfterSeconds() != null) {
                 spec.append("expireAfterSeconds", index.expireAfterSeconds());
+            }
+            if (index.options() != null) {
+                spec.putAll(index.options());
             }
             specs.add(spec);
         }

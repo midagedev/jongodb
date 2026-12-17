@@ -122,16 +122,28 @@ final class CrudCommandOptionValidator {
         }
 
         final BsonDocument collationDocument = collationValue.asDocument();
+        if (collationDocument.isEmpty()) {
+            return null;
+        }
         for (final String option : collationDocument.keySet()) {
             if (CollationSupport.isSupportedOption(option)) {
                 continue;
+            }
+            if (!CollationSupport.isKnownOption(option)) {
+                return CommandErrors.unknownField(fieldName, option);
             }
             return CommandErrors.notImplemented("collation option '" + option + "' is not supported");
         }
 
         final BsonValue localeValue = collationDocument.get("locale");
-        if (localeValue != null && !localeValue.isString()) {
+        if (localeValue == null) {
+            return CommandErrors.missingField(fieldName + ".locale");
+        }
+        if (!localeValue.isString()) {
             return CommandErrors.typeMismatch(fieldName + ".locale must be a string");
+        }
+        if (!CollationSupport.isKnownLocale(localeValue.asString().getValue())) {
+            return CommandErrors.badValue("Field 'locale' is invalid in: " + collationDocument.toJson());
         }
         final BsonValue strengthValue = collationDocument.get("strength");
         if (strengthValue != null) {
@@ -139,8 +151,9 @@ final class CrudCommandOptionValidator {
             if (parsedStrength == null) {
                 return CommandErrors.typeMismatch(fieldName + ".strength must be an integer");
             }
-            if (parsedStrength < 1 || parsedStrength > 4) {
-                return CommandErrors.badValue(fieldName + ".strength must be between 1 and 4");
+            if (parsedStrength < 1 || parsedStrength > 5) {
+                return CommandErrors.location(51024, "BSON field 'strength' value must be "
+                        + (parsedStrength < 1 ? ">= 1" : "<= 5") + ", actual value '" + parsedStrength + "'");
             }
         }
         final BsonValue caseLevelValue = collationDocument.get("caseLevel");
