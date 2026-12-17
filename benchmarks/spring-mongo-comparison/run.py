@@ -201,8 +201,20 @@ def host_cpu_busy_percent(seconds: float = 1.0) -> float | None:
 
 
 def note_load(ctx, phase: str) -> None:
-    """Records how busy the host is before a round (our JVMs have exited), so a run made on a busy machine shows it."""
+    """Records how busy the host is before a round (our JVMs have exited), so a run made on a busy machine shows it.
+
+    With --max-busy the round waits until the host is below that share; the round is never chosen by its result.
+    """
     busy = host_cpu_busy_percent()
+    waited = 0
+    while busy is not None and ctx.max_busy is not None and busy > ctx.max_busy:
+        if waited >= 1800:
+            raise SystemExit(f"host CPU stayed above {ctx.max_busy}% for 30 minutes before a {phase} round")
+        print(f"  host CPU {busy}% busy, above {ctx.max_busy}%: waiting before the next {phase} round", flush=True)
+        ctx.load_waits.append({"phase": phase, "busy": busy})
+        time.sleep(10)
+        waited += 10
+        busy = host_cpu_busy_percent()
     if busy is not None:
         ctx.load.setdefault(phase, []).append(busy)
 
@@ -381,7 +393,9 @@ def render(report: dict) -> str:
         if rounds:
             lines.append(
                 f"| Host CPU busy before each round, benchmark idle | median {statistics.median(rounds):.0f}%, "
-                f"max {max(rounds):.0f}% of all CPUs |"
+                f"max {max(rounds):.0f}% of all CPUs"
+                + (f"; rounds wait while it is above {load['maxBusyPercent']:.0f}%" if load.get("maxBusyPercent") else "")
+                + " |"
             )
     lines.append("")
 
@@ -550,6 +564,7 @@ def main() -> int:
     parser.add_argument("--collection-sizes", default="100,1000,20000")
     parser.add_argument("--warmup-ops", type=int, default=300)
     parser.add_argument("--measured-ops", type=int, default=1000)
+    parser.add_argument("--max-busy", type=float, help="wait before a round while the host CPU is busier than this percentage")
     parser.add_argument("--warmup", type=int, default=1, help="discarded rounds before each phase")
     parser.add_argument("--quick", action="store_true", help="tiny sample counts, for a smoke test")
     parser.add_argument("--gradle", default=os.environ.get("GRADLE", "gradle"))
@@ -569,6 +584,8 @@ def main() -> int:
 
     ctx = Context()
     ctx.load = {}
+    ctx.load_waits = []
+    ctx.max_busy = args.max_busy
     ctx.backends = [name.strip() for name in args.backends.split(",") if name.strip()]
     ctx.image, ctx.xmx, ctx.warmup = args.mongo_image, args.xmx, args.warmup
     ctx.log_dir = HERE / "build" / "bench" / "logs"
@@ -673,6 +690,8 @@ def main() -> int:
 
     report["load"] = {
         "cpuBusyBeforeRound": ctx.load,
+        "maxBusyPercent": ctx.max_busy,
+        "waitsForLoad": ctx.load_waits,
         "summary": {phase: stats(values) for phase, values in ctx.load.items()},
     }
 
