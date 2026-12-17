@@ -10,6 +10,7 @@ import org.bson.BsonInt32;
 import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.BsonValue;
+import org.jongodb.engine.CollationSupport;
 import org.jongodb.engine.QueryMatcher;
 
 public final class ListCollectionsCommandHandler implements CommandHandler {
@@ -83,30 +84,37 @@ public final class ListCollectionsCommandHandler implements CommandHandler {
 
     private static BsonDocument collectionDocument(
             final CommandStore.CollectionMetadata collection, final boolean nameOnly) {
+        final boolean view = collection.options().isView();
         final BsonDocument document = new BsonDocument()
                 .append("name", new BsonString(collection.name()))
-                .append("type", new BsonString("collection"));
+                .append("type", new BsonString(view ? "view" : "collection"));
         if (!nameOnly) {
-            document.append("options", optionsDocument(collection.validation()))
-                    .append("info", new BsonDocument("readOnly", BsonBoolean.FALSE))
-                    .append("idIndex", new BsonDocument()
-                            .append("v", new BsonInt32(2))
-                            .append("key", new BsonDocument("_id", new BsonInt32(1)))
-                            .append("name", new BsonString("_id_")));
+            document.append("options", optionsDocument(collection.options()))
+                    .append("info", new BsonDocument("readOnly", BsonBoolean.valueOf(view)));
+            if (!view) {
+                document.append("idIndex", new BsonDocument()
+                        .append("v", new BsonInt32(2))
+                        .append("key", new BsonDocument("_id", new BsonInt32(1)))
+                        .append("name", new BsonString("_id_")));
+            }
         }
         return document;
     }
 
-    private static BsonDocument optionsDocument(final CommandStore.ValidationOptions validation) {
+    private static BsonDocument optionsDocument(final CommandStore.CollectionOptions collection) {
         final BsonDocument options = new BsonDocument();
-        if (validation.validator() != null) {
-            options.append("validator", validation.validator());
+        options.putAll(collection.storage());
+        if (options.containsKey("collation")) {
+            options.append("collation", CollationSupport.describe(options.getDocument("collation")));
         }
-        if (validation.validationLevel() != null) {
-            options.append("validationLevel", new BsonString(validation.validationLevel()));
+        if (collection.validator() != null) {
+            options.append("validator", collection.validator());
         }
-        if (validation.validationAction() != null) {
-            options.append("validationAction", new BsonString(validation.validationAction()));
+        if (collection.validationLevel() != null) {
+            options.append("validationLevel", new BsonString(collection.validationLevel()));
+        }
+        if (collection.validationAction() != null) {
+            options.append("validationAction", new BsonString(collection.validationAction()));
         }
         return options;
     }

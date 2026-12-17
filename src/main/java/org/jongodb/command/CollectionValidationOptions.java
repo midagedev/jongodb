@@ -13,7 +13,7 @@ final class CollectionValidationOptions {
     private CollectionValidationOptions() {}
 
     /** Exactly one component is non-null. */
-    record ParseResult(CommandStore.ValidationOptions options, BsonDocument error) {}
+    record ParseResult(CommandStore.CollectionOptions options, BsonDocument error) {}
 
     static ParseResult parse(final BsonDocument command, final String commandName, final String namespace) {
         final BsonValue validator = value(command, "validator");
@@ -45,10 +45,11 @@ final class CollectionValidationOptions {
                     + " in the " + database + " internal database"));
         }
         return new ParseResult(
-                new CommandStore.ValidationOptions(
+                new CommandStore.CollectionOptions(
                         validator == null ? null : validator.asDocument(),
                         string(command, "validationLevel"),
-                        string(command, "validationAction")),
+                        string(command, "validationAction"),
+                        new BsonDocument()),
                 null);
     }
 

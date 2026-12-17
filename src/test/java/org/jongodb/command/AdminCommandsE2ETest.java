@@ -91,7 +91,7 @@ class AdminCommandsE2ETest {
         assertOk(run("{\"create\":\"c\",\"$db\":\"app\",\"validator\":{\"a\":1}}"));
         assertError(run("{\"create\":\"c\",\"$db\":\"app\"}"), "NamespaceExists");
         assertEquals(48, run("{\"create\":\"c\",\"$db\":\"app\"}").getInt32("code").getValue());
-        assertError(run("{\"create\":\"cap\",\"$db\":\"app\",\"capped\":true,\"size\":100}"), "NotImplemented");
+        assertError(run("{\"create\":\"cap\",\"$db\":\"app\",\"capped\":true}"), "InvalidOptions");
         assertError(run("{\"create\":\"ts\",\"$db\":\"app\",\"timeseries\":{\"timeField\":\"t\"}}"), "NotImplemented");
         assertError(run("{\"create\":\"cl\",\"$db\":\"app\",\"clusteredIndex\":{\"key\":{\"_id\":1},\"unique\":true}}"),
                 "NotImplemented");
@@ -183,7 +183,7 @@ class AdminCommandsE2ETest {
 
         assertError(run("{\"collMod\":\"c\",\"$db\":\"app\",\"index\":{\"name\":\"nope\",\"expireAfterSeconds\":1}}"), "IndexNotFound");
         assertError(run("{\"collMod\":\"c\",\"$db\":\"app\",\"index\":{\"name\":\"_id_\",\"expireAfterSeconds\":1}}"), "BadValue");
-        assertError(run("{\"collMod\":\"c\",\"$db\":\"app\",\"viewOn\":\"x\"}"), "NotImplemented");
+        assertError(run("{\"collMod\":\"c\",\"$db\":\"app\",\"viewOn\":\"x\"}"), "InvalidOptions");
         assertError(run("{\"collMod\":\"missing\",\"$db\":\"app\"}"), "NamespaceNotFound");
     }
 

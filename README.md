@@ -313,7 +313,7 @@ Details:
 
 - `hello`, `isMaster`, `ping`, `buildInfo`, `getParameter`
 - `insert`, `find`, `distinct`, `aggregate`, `getMore`, `killCursors`
-- `create`, `createIndexes`, `listIndexes`, `dropIndexes`, `listCollections`, `listDatabases`, `renameCollection`, `collMod`, `drop`, `dropDatabase`
+- `create`, `createIndexes`, `listIndexes`, `dropIndexes`, `listCollections`, `listDatabases`, `renameCollection`, `collMod`, `drop`, `dropDatabase`; views, capped collections, and default collations
 - `update`, `delete`, `bulkWrite`
 - `findAndModify`, `count`, `countDocuments`, `replaceOne`, `findOneAndUpdate`, `findOneAndReplace`
 - `commitTransaction`, `abortTransaction`, `endSessions`, `killSessions`, `killAllSessions`, `refreshSessions`

@@ -39,8 +39,12 @@ public final class RenameCollectionCommandHandler implements CommandHandler {
                         ? dropTargetValue.asBoolean().getValue()
                         : dropTargetValue.isNumber() && dropTargetValue.asNumber().doubleValue() != 0);
 
-        if (!AdminCommandSupport.collectionExists(store, source[0], source[1])) {
+        final CommandStore.CollectionOptions options = store.collectionOptions(source[0], source[1]);
+        if (options == null) {
             return CommandErrors.namespaceNotFound(from);
+        }
+        if (options.isView()) {
+            return CollectionRules.notSupportedOnView("cannot rename view: " + from);
         }
         if (AdminCommandSupport.collectionExists(store, target[0], target[1]) && !dropTarget) {
             return CommandErrors.namespaceExists("target namespace exists");

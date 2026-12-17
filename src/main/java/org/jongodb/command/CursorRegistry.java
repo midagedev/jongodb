@@ -29,6 +29,27 @@ final class CursorRegistry {
         return new FindRegistration(cursorId, firstBatch);
     }
 
+    /** Opens a cursor that stays open at its end and continues with what {@code tail} finds later. */
+    synchronized FindRegistration openTailable(
+            final String namespace, final List<BsonDocument> documents, final int firstBatchSize, final Tail tail) {
+        final int firstBatchCount = Math.min(Math.max(0, firstBatchSize), documents.size());
+        final long cursorId = allocateCursorId();
+        final CursorState state =
+                new CursorState(namespace, cloneDocuments(documents, firstBatchCount, documents.size()));
+        state.tail = tail;
+        cursors.put(cursorId, state);
+        return new FindRegistration(cursorId, cloneDocuments(documents, 0, firstBatchCount));
+    }
+
+    /** The continuation of a tailable cursor. */
+    interface Tail {
+        /** Whether {@code getMore} waits for new documents. */
+        boolean awaitsData();
+
+        /** Documents inserted since the last call; fails when the position no longer exists. */
+        List<BsonDocument> next();
+    }
+
     synchronized GetMoreResult getMore(final long cursorId, final String namespace, final int batchSize) {
         Objects.requireNonNull(namespace, "namespace");
         final CursorState cursorState = cursors.get(cursorId);
@@ -36,17 +57,25 @@ final class CursorRegistry {
             return GetMoreResult.notFound();
         }
 
+        if (cursorState.tail != null && cursorState.remainingDocuments.isEmpty()) {
+            try {
+                cursorState.remainingDocuments = List.copyOf(cursorState.tail.next());
+            } catch (final RuntimeException lost) {
+                cursors.remove(cursorId);
+                throw lost;
+            }
+        }
         final int safeBatchSize = Math.max(0, batchSize);
         final int batchCount = Math.min(safeBatchSize, cursorState.remainingDocuments.size());
         final List<BsonDocument> nextBatch = List.copyOf(cursorState.remainingDocuments.subList(0, batchCount));
-        if (batchCount >= cursorState.remainingDocuments.size()) {
+        if (cursorState.tail == null && batchCount >= cursorState.remainingDocuments.size()) {
             cursors.remove(cursorId);
-            return new GetMoreResult(true, 0L, nextBatch);
+            return new GetMoreResult(true, 0L, nextBatch, null);
         }
 
         cursorState.remainingDocuments = List.copyOf(
                 cursorState.remainingDocuments.subList(batchCount, cursorState.remainingDocuments.size()));
-        return new GetMoreResult(true, cursorId, nextBatch);
+        return new GetMoreResult(true, cursorId, nextBatch, cursorState.tail);
     }
 
     synchronized KillResult killCursors(final String namespace, final List<Long> cursorIds) {
@@ -92,9 +121,9 @@ final class CursorRegistry {
 
     record FindRegistration(long cursorId, List<BsonDocument> firstBatch) {}
 
-    record GetMoreResult(boolean found, long cursorId, List<BsonDocument> nextBatch) {
+    record GetMoreResult(boolean found, long cursorId, List<BsonDocument> nextBatch, Tail tail) {
         private static GetMoreResult notFound() {
-            return new GetMoreResult(false, 0L, List.of());
+            return new GetMoreResult(false, 0L, List.of(), null);
         }
     }
 
@@ -103,6 +132,7 @@ final class CursorRegistry {
     private static final class CursorState {
         private final String namespace;
         private List<BsonDocument> remainingDocuments;
+        private Tail tail;
 
         private CursorState(final String namespace, final List<BsonDocument> remainingDocuments) {
             this.namespace = namespace;

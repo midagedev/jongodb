@@ -26,11 +26,15 @@ public final class DropCommandHandler implements CommandHandler {
             return optionError;
         }
 
+        final CommandStore.CollectionOptions options = store.collectionOptions(database, collection);
         final CommandStore.DropCollectionResult result = store.dropCollection(database, collection);
         final String namespace = database + "." + collection;
         if (!result.dropped()) {
             // Dropping a collection that does not exist succeeds since MongoDB 7.0.
             return new BsonDocument().append("ok", new BsonDouble(1.0));
+        }
+        if (options != null && options.isView()) {
+            return AdminCommandSupport.ok(new BsonDocument("ns", new BsonString(namespace)));
         }
         return new BsonDocument()
                 .append("nIndexesWas", new BsonInt32(result.nIndexesWas()))

@@ -9,14 +9,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.bson.Document;
-import org.jongodb.engine.CollectionStore.ValidationOptions;
+import org.jongodb.engine.CollectionStore.CollectionOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CollectionValidatorTest {
-    private static final ValidationOptions POSITIVE = options("{n: {$gt: 0}}");
+    private static final CollectionOptions POSITIVE = options("{n: {$gt: 0}}");
 
     @ParameterizedTest
     @ValueSource(strings = {
@@ -94,14 +94,14 @@ class CollectionValidatorTest {
                 () -> transaction.collection("app", "c").insertMany(List.of(number(1, -1))));
         transaction.collection("app", "c").insertMany(List.of(number(1, 5)));
 
-        final ValidationOptions changed = new ValidationOptions(Document.parse("{n: {$gt: 2}}"), "moderate", null);
-        store.modifyValidation(changed);
+        final CollectionOptions changed = new CollectionOptions(Document.parse("{n: {$gt: 2}}"), "moderate", null);
+        store.modifyOptions(changed);
         live.mergeTransactionSnapshot(baseline, transaction);
 
         assertEquals(List.of(number(1, 5)), store.findAll());
         assertEquals(
-                new ValidationOptions(Document.parse("{n: {$gt: 2}}"), "moderate", "error"),
-                live.collection("app", "c").validationOptions());
+                new CollectionOptions(Document.parse("{n: {$gt: 2}}"), "moderate", "error"),
+                live.collection("app", "c").options());
     }
 
     @Test
@@ -112,7 +112,7 @@ class CollectionValidatorTest {
         final InMemoryEngineStore baseline = live.snapshot();
         final InMemoryEngineStore transaction = baseline.snapshot();
         transaction.collection("app", "c").insertMany(List.of(number(2, 1)));
-        store.modifyValidation(options("{n: {$gt: 2}}"));
+        store.modifyOptions(options("{n: {$gt: 2}}"));
 
         assertThrows(WriteConflictException.class, () -> live.mergeTransactionSnapshot(baseline, transaction));
         assertEquals(List.of(number(1, 1)), store.findAll());
@@ -125,33 +125,33 @@ class CollectionValidatorTest {
         final InMemoryEngineStore saved = engine.snapshot();
 
         engine.renameCollection("app", "c", "app", "renamed", false);
-        assertEquals(POSITIVE, engine.collection("app", "renamed").validationOptions());
+        assertEquals(POSITIVE, engine.collection("app", "renamed").options());
         engine.dropCollection("app", "renamed");
-        assertEquals(ValidationOptions.NONE, engine.collection("app", "renamed").validationOptions());
+        assertEquals(CollectionOptions.NONE, engine.collection("app", "renamed").options());
 
         engine.restoreFrom(saved);
-        assertEquals(POSITIVE, engine.collection("app", "c").validationOptions());
+        assertEquals(POSITIVE, engine.collection("app", "c").options());
         engine.replaceWith(new InMemoryEngineStore());
-        assertEquals(ValidationOptions.NONE, engine.collection("app", "c").validationOptions());
+        assertEquals(CollectionOptions.NONE, engine.collection("app", "c").options());
     }
 
     @Test
     void stateFilesRoundTripValidationOptions(@TempDir final Path dir) {
         final InMemoryEngineStore source = new InMemoryEngineStore();
-        final ValidationOptions validation = new ValidationOptions(
+        final CollectionOptions validation = new CollectionOptions(
                 Document.parse("{$jsonSchema: {properties: {n: {bsonType: 'long', minimum: {$numberLong: '1'}}}}, name: /^a/i}"),
                 "moderate",
                 "error");
         // A stored document may violate the validator, so loading must not check it.
         collection(source, validation).insertMany(List.of(number(1, 1).append("name", "a")), true);
-        collection(source, "plain", ValidationOptions.NONE);
+        collection(source, "plain", CollectionOptions.NONE);
         EngineStateFiles.export(source, dir.resolve("dump"));
 
         final InMemoryEngineStore loaded = new InMemoryEngineStore();
         EngineStateFiles.load(loaded, dir.resolve("dump"));
 
-        assertEquals(validation, loaded.collection("app", "c").validationOptions());
-        assertEquals(ValidationOptions.NONE, loaded.collection("app", "plain").validationOptions());
+        assertEquals(validation, loaded.collection("app", "c").options());
+        assertEquals(CollectionOptions.NONE, loaded.collection("app", "plain").options());
         assertEquals(1, loaded.collection("app", "c").findAll().size());
         assertThrows(
                 DocumentValidationException.class,
@@ -184,18 +184,18 @@ class CollectionValidatorTest {
         collection(new InMemoryEngineStore(), options(validator)).insertMany(List.of(Document.parse(document)));
     }
 
-    private static CollectionStore collection(final InMemoryEngineStore engine, final ValidationOptions validation) {
+    private static CollectionStore collection(final InMemoryEngineStore engine, final CollectionOptions validation) {
         return collection(engine, "c", validation);
     }
 
     private static CollectionStore collection(
-            final InMemoryEngineStore engine, final String name, final ValidationOptions validation) {
+            final InMemoryEngineStore engine, final String name, final CollectionOptions validation) {
         engine.createCollection("app", name, validation);
         return engine.collection("app", name);
     }
 
-    private static ValidationOptions options(final String validator) {
-        return new ValidationOptions(Document.parse(validator), null, null);
+    private static CollectionOptions options(final String validator) {
+        return new CollectionOptions(Document.parse(validator), null, null);
     }
 
     private static Document number(final int id, final int n) {

@@ -46,17 +46,17 @@ public interface EngineStore {
 
     /** Creates an empty collection; returns false when it already exists. */
     default boolean createCollection(final String database, final String collection) {
-        return createCollection(database, collection, CollectionStore.ValidationOptions.NONE);
+        return createCollection(database, collection, CollectionStore.CollectionOptions.NONE);
     }
 
     default boolean createCollection(
-            final String database, final String collection, final CollectionStore.ValidationOptions validation) {
+            final String database, final String collection, final CollectionStore.CollectionOptions validation) {
         if (collectionExists(database, collection)) {
             return false;
         }
         final CollectionStore created = collection(database, collection);
-        if (!CollectionStore.ValidationOptions.NONE.equals(validation)) {
-            created.modifyValidation(validation);
+        if (!CollectionStore.CollectionOptions.NONE.equals(validation)) {
+            created.modifyOptions(validation);
         }
         return true;
     }

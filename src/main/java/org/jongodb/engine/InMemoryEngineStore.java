@@ -50,7 +50,7 @@ public final class InMemoryEngineStore implements EngineStore {
 
     @Override
     public boolean createCollection(
-            final String database, final String collection, final CollectionStore.ValidationOptions validation) {
+            final String database, final String collection, final CollectionStore.CollectionOptions validation) {
         final Namespace namespace = Namespace.of(database, collection);
         if (collections.containsKey(namespace)) {
             return false;
@@ -156,7 +156,7 @@ public final class InMemoryEngineStore implements EngineStore {
             if (!target.containsKey(namespace)) {
                 final InMemoryCollectionStore dropped = collections.get(namespace);
                 dropped.replaceState(new InMemoryCollectionStore.CollectionState(
-                        List.of(), dropped.listIndexes(), dropped.validationOptions()));
+                        List.of(), dropped.listIndexes(), dropped.options()));
                 collections.remove(namespace);
             }
         }

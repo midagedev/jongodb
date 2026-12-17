@@ -73,7 +73,7 @@ public final class QueryMatcher {
         return true;
     }
 
-    static boolean matches(
+    public static boolean matches(
             final Document document, final Document filter, final CollationSupport.Config collation) {
         final CollationSupport.Config previous = ACTIVE_COLLATION.get();
         ACTIVE_COLLATION.set(collation == null ? CollationSupport.Config.simple() : collation);
