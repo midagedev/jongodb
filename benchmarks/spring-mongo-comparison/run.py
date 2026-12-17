@@ -180,6 +180,45 @@ def configure_docker_host() -> None:
 # phases
 
 
+def host_cpu_busy_percent(seconds: float = 1.0) -> float | None:
+    """Share of all host CPUs in use over `seconds`, measured while no benchmark JVM is running."""
+    try:
+        if sys.platform == "darwin":
+            output = sh(["top", "-l", "2", "-n", "0", "-s", str(max(1, int(seconds)))])
+            idle = [line for line in output.splitlines() if line.startswith("CPU usage:")][-1]
+            return round(100.0 - float(idle.split(",")[-1].strip().split("%")[0]), 1)
+
+        def read() -> tuple[int, int]:
+            fields = [int(value) for value in Path("/proc/stat").read_text().splitlines()[0].split()[1:]]
+            return sum(fields), fields[3] + fields[4]
+
+        total_before, idle_before = read()
+        time.sleep(seconds)
+        total_after, idle_after = read()
+        return round(100.0 * (1 - (idle_after - idle_before) / max(1, total_after - total_before)), 1)
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError, IndexError, ValueError):
+        return None
+
+
+def note_load(ctx, phase: str) -> None:
+    """Records how busy the host is before a round (our JVMs have exited), so a run made on a busy machine shows it.
+
+    With --max-busy the round waits until the host is below that share; the round is never chosen by its result.
+    """
+    busy = host_cpu_busy_percent()
+    waited = 0
+    while busy is not None and ctx.max_busy is not None and busy > ctx.max_busy:
+        if waited >= 1800:
+            raise SystemExit(f"host CPU stayed above {ctx.max_busy}% for 30 minutes before a {phase} round")
+        print(f"  host CPU {busy}% busy, above {ctx.max_busy}%: waiting before the next {phase} round", flush=True)
+        ctx.load_waits.append({"phase": phase, "busy": busy})
+        time.sleep(10)
+        waited += 10
+        busy = host_cpu_busy_percent()
+    if busy is not None:
+        ctx.load.setdefault(phase, []).append(busy)
+
+
 def interleaved(backends: list[str], rounds: int):
     """Alternates the backend order every round so slow drift does not favour one side."""
     for index in range(rounds):
@@ -190,6 +229,7 @@ def measure(ctx, name: str, main: str, rounds: int, extra: dict, keys: list[str]
     warmup = ctx.warmup if warmup is None else warmup
     samples = {backend: [] for backend in ctx.backends}
     for index, order in interleaved(ctx.backends, warmup + rounds):
+        note_load(ctx, name)
         for backend in order:
             props = {"bench.backend": backend, "bench.mongoImage": ctx.image, **extra}
             result = run_java(ctx.classpath, main, props, ctx.xmx, ctx.log_dir)
@@ -210,6 +250,7 @@ def measure_parallel(ctx, forks: int, rounds: int, sample: bool) -> dict:
     """Starts `forks` suite JVMs at once, like Gradle `maxParallelForks` or parallel CI jobs on one host."""
     samples = {backend: [] for backend in ctx.backends}
     for index, order in interleaved(ctx.backends, ctx.warmup + rounds):
+        note_load(ctx, f"parallel x{forks}{' resources' if sample else ''}")
         for backend in order:
             props = {"bench.backend": backend, "bench.mongoImage": ctx.image}
             if sample:
@@ -246,6 +287,7 @@ def measure_operations(ctx, size: int, forks: int, warmup_ops: int, measured_ops
     }
     samples = {backend: [] for backend in ctx.backends}
     for index, order in interleaved(ctx.backends, forks):
+        note_load(ctx, f"operations @ {size}")
         for backend in order:
             props = {"bench.backend": backend, "bench.mongoImage": ctx.image, **extra}
             samples[backend].append(run_java(ctx.classpath, "OperationProbe", props, ctx.xmx, ctx.log_dir))
@@ -331,7 +373,10 @@ def render(report: dict) -> str:
         f"| OS | {host.get('osVersion')} ({host.get('arch')}) |",
         f"| JDK | {host.get('jdk')} |",
         f"| Test JVM flags | `-Xmx{cfg['xmx']}` |",
-        f"| jongodb | commit `{env['jongodbCommit']}` |",
+        f"| jongodb | commit `{env['jongodbCommit']}`"
+        + (f" (`{env['jongodbDescribe']}`)" if env.get("jongodbDescribe") else "")
+        + (", with uncommitted engine changes" if env.get("jongodbSourceModified") else "")
+        + " |",
         f"| Spring Boot / Spring Data MongoDB / driver | {env['versions'].get('springBoot')} / {env['versions'].get('springDataMongodb')} / {env['versions'].get('mongoDriver')} |",
     ]
     docker = env.get("docker")
@@ -342,6 +387,16 @@ def render(report: dict) -> str:
             f"| MongoDB | `{cfg['image']}` (server {report['startup'][t].get('serverVersion')}) |",
             f"| Docker | {docker['serverVersion']}, {where}: {docker['operatingSystem']}, {docker['cpus']} CPUs, {docker['memoryBytes'] / 1024 ** 3:.1f} GiB |",
         ]
+    load = report.get("load")
+    if load:
+        rounds = [value for values in load.get("cpuBusyBeforeRound", {}).values() for value in values]
+        if rounds:
+            lines.append(
+                f"| Host CPU busy before each round, benchmark idle | median {statistics.median(rounds):.0f}%, "
+                f"max {max(rounds):.0f}% of all CPUs"
+                + (f"; rounds wait while it is above {load['maxBusyPercent']:.0f}%" if load.get("maxBusyPercent") else "")
+                + " |"
+            )
     lines.append("")
 
     def table(title: str, header: list[str], rows: list[list[str]], note: str | None = None):
@@ -509,6 +564,7 @@ def main() -> int:
     parser.add_argument("--collection-sizes", default="100,1000,20000")
     parser.add_argument("--warmup-ops", type=int, default=300)
     parser.add_argument("--measured-ops", type=int, default=1000)
+    parser.add_argument("--max-busy", type=float, help="wait before a round while the host CPU is busier than this percentage")
     parser.add_argument("--warmup", type=int, default=1, help="discarded rounds before each phase")
     parser.add_argument("--quick", action="store_true", help="tiny sample counts, for a smoke test")
     parser.add_argument("--gradle", default=os.environ.get("GRADLE", "gradle"))
@@ -527,6 +583,9 @@ def main() -> int:
         args.warmup_ops, args.measured_ops, args.collection_sizes = 100, 200, "100,1000"
 
     ctx = Context()
+    ctx.load = {}
+    ctx.load_waits = []
+    ctx.max_busy = args.max_busy
     ctx.backends = [name.strip() for name in args.backends.split(",") if name.strip()]
     ctx.image, ctx.xmx, ctx.warmup = args.mongo_image, args.xmx, args.warmup
     ctx.log_dir = HERE / "build" / "bench" / "logs"
@@ -561,6 +620,10 @@ def main() -> int:
             "host": host_environment(),
             "versions": versions,
             "jongodbCommit": try_sh(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"]),
+            "jongodbDescribe": try_sh(["git", "-C", str(REPO), "describe", "--tags", "--always"]),
+            "jongodbSourceModified": bool(
+                try_sh(["git", "-C", str(REPO), "status", "--porcelain", "--", "src", "build.gradle.kts", "settings.gradle.kts"])
+            ),
         },
     }
 
@@ -624,6 +687,13 @@ def main() -> int:
         if ryuk:
             report["disk"]["ryukImage"] = ryuk.splitlines()[0]
             report["disk"]["ryukImageBytes"] = image_size(report["disk"]["ryukImage"])
+
+    report["load"] = {
+        "cpuBusyBeforeRound": ctx.load,
+        "maxBusyPercent": ctx.max_busy,
+        "waitsForLoad": ctx.load_waits,
+        "summary": {phase: stats(values) for phase, values in ctx.load.items()},
+    }
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
