@@ -137,9 +137,6 @@ public final class RealMongodBackend implements DifferentialBackend {
             return typeMismatch("replacement must be a document");
         }
         final BsonDocument replacement = replacementValue.asDocument();
-        if (replacement.isEmpty()) {
-            return badValue("replacement must not be empty");
-        }
         if (containsTopLevelOperator(replacement)) {
             return badValue("replacement document must not contain update operators");
         }
@@ -387,9 +384,6 @@ public final class RealMongodBackend implements DifferentialBackend {
         final BsonValue replacement = operation.get("replacement");
         if (replacement == null || !replacement.isDocument()) {
             return typeMismatch("replacement must be a document");
-        }
-        if (replacement.asDocument().isEmpty()) {
-            return badValue("replacement must not be empty");
         }
         if (containsTopLevelOperator(replacement.asDocument())) {
             return badValue("replacement document must not contain update operators");
