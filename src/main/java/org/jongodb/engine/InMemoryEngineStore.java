@@ -1,12 +1,12 @@
 package org.jongodb.engine;
 
 import java.time.Clock;
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -170,37 +170,49 @@ public final class InMemoryEngineStore implements EngineStore {
         return collectionStatesSnapshot();
     }
 
-    public void mergeTransactionSnapshot(
+    /** Applies what a transaction changed, all of it or nothing: fails if another write changed the same documents. */
+    public synchronized void mergeTransactionSnapshot(
             final InMemoryEngineStore baselineSnapshot, final InMemoryEngineStore transactionSnapshot) {
         Objects.requireNonNull(baselineSnapshot, "baselineSnapshot");
         Objects.requireNonNull(transactionSnapshot, "transactionSnapshot");
+        commit(
+                List.copyOf(transactionSnapshot.collections.keySet()).iterator(),
+                baselineSnapshot,
+                transactionSnapshot,
+                new ArrayList<>());
+    }
 
-        final Map<Namespace, InMemoryCollectionStore.CollectionState> baselineStates =
-                baselineSnapshot.collectionStatesSnapshot();
-        final Map<Namespace, InMemoryCollectionStore.CollectionState> transactionStates =
-                transactionSnapshot.collectionStatesSnapshot();
-
-        final Set<Namespace> touchedNamespaces = new HashSet<>();
-        touchedNamespaces.addAll(baselineStates.keySet());
-        touchedNamespaces.addAll(transactionStates.keySet());
-
-        synchronized (this) {
-            // Snapshot under the same lock as the merge. Two commits that both copied current
-            // state before either merged would each treat the other write as still at baseline.
-            final Map<Namespace, InMemoryCollectionStore.CollectionState> currentStates =
-                    collectionStatesSnapshot();
-            for (final Namespace namespace : touchedNamespaces) {
-                final InMemoryCollectionStore.CollectionState baselineState = baselineStates.get(namespace);
-                final InMemoryCollectionStore.CollectionState transactionState = transactionStates.get(namespace);
-                if (InMemoryCollectionStore.statesEqual(baselineState, transactionState)) {
-                    continue;
+    /** Takes the lock of one collection after the other, so that all are held once the last one is checked. */
+    private void commit(
+            final Iterator<Namespace> remaining,
+            final InMemoryEngineStore baselineSnapshot,
+            final InMemoryEngineStore transactionSnapshot,
+            final List<Runnable> prepared) {
+        if (!remaining.hasNext()) {
+            prepared.forEach(Runnable::run);
+            return;
+        }
+        final Namespace namespace = remaining.next();
+        final InMemoryCollectionStore transaction = transactionSnapshot.collections.get(namespace);
+        final InMemoryCollectionStore known = baselineSnapshot.collections.get(namespace);
+        if (known != null && transaction.isUnchangedFrom(known)) {
+            commit(remaining, baselineSnapshot, transactionSnapshot, prepared);
+            return;
+        }
+        final InMemoryCollectionStore baseline = known == null ? new InMemoryCollectionStore(clock) : known;
+        final boolean created = !collections.containsKey(namespace);
+        final InMemoryCollectionStore live = collections.computeIfAbsent(
+                namespace, key -> attach(key, new InMemoryCollectionStore(clock, transaction.options())));
+        synchronized (live) {
+            try {
+                prepared.add(live.prepareCommit(baseline, transaction));
+                commit(remaining, baselineSnapshot, transactionSnapshot, prepared);
+            } catch (final RuntimeException conflict) {
+                live.cancelCommit();
+                if (created && live.isEmpty()) {
+                    collections.remove(namespace, live);
                 }
-
-                final InMemoryCollectionStore.CollectionState currentState = currentStates.get(namespace);
-                final InMemoryCollectionStore.CollectionState mergedState =
-                        InMemoryCollectionStore.mergeTransactionState(baselineState, transactionState, currentState);
-                collections.computeIfAbsent(namespace, key -> attach(key, new InMemoryCollectionStore(clock)))
-                        .replaceState(mergedState);
+                throw conflict;
             }
         }
     }

@@ -51,10 +51,23 @@ public interface CollectionStore {
 
     /**
      * Streaming-style namespace scan hook for aggregate/read paths that should avoid eager full-copy materialization.
-     * Implementations may return a lazy iterable. Returned documents are expected to be safe for downstream mutation.
+     * The documents may be the stored ones, so callers must not modify them.
      */
     default Iterable<Document> scanAll() {
         return findAll();
+    }
+
+    /**
+     * The documents that match, like {@link #find(Document, CollationSupport.Config)}, but possibly the stored ones:
+     * callers must not modify them.
+     */
+    default List<Document> scan(final Document filter, final CollationSupport.Config collation) {
+        return find(filter, collation);
+    }
+
+    /** All documents that can match {@code filter}, and maybe others; callers must not modify them. */
+    default Iterable<Document> scanCandidates(final Document filter, final CollationSupport.Config collation) {
+        return scanAll();
     }
 
     List<Document> find(Document filter);

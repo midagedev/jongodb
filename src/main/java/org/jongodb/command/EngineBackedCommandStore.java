@@ -240,7 +240,7 @@ public final class EngineBackedCommandStore implements CommandStore {
         }
         final List<Document> foundDocuments;
         if (collectionStore.options().viewOn() == null) {
-            foundDocuments = collectionStore.find(convertedFilter, collation);
+            foundDocuments = collectionStore.scan(convertedFilter, collation);
         } else {
             QueryMatcher.validate(convertedFilter);
             foundDocuments = new ArrayList<>();
@@ -282,7 +282,7 @@ public final class EngineBackedCommandStore implements CommandStore {
         final AggregationPipeline.CollectionResolver resolver = foreign -> scanIfExists(database, foreign);
         final List<Document> aggregatedDocuments = AggregateCommandHandler.COLLECTIONLESS.equals(collection)
                 ? AggregationPipeline.executeWithoutCollection(stages, resolver, collation)
-                : AggregationPipeline.execute(scanIfExists(database, collection), stages, resolver, collation);
+                : AggregationPipeline.execute(source(database, collection, stages, collation), stages, resolver, collation);
         if (writeStagePlan.target() != null) {
             final MergeStage.Target target = writeStagePlan.target();
             final String targetDatabase = target.database() == null ? database : target.database();
@@ -311,6 +311,22 @@ public final class EngineBackedCommandStore implements CommandStore {
             converted.add(toBsonDocument(document));
         }
         return List.copyOf(converted);
+    }
+
+    /** The input of a pipeline, without documents that its leading {@code $match} excludes by a unique index. */
+    private Iterable<Document> source(
+            final String database,
+            final String collection,
+            final List<Document> stages,
+            final CollationSupport.Config collation) {
+        final CollectionStore existing = engineStore.existingCollection(Namespace.of(database, collection));
+        if (existing != null
+                && existing.options().viewOn() == null
+                && !stages.isEmpty()
+                && stages.get(0).get("$match") instanceof Document filter) {
+            return existing.scanCandidates(filter, collation);
+        }
+        return scanIfExists(database, collection);
     }
 
     private Iterable<Document> scanIfExists(final String database, final String collection) {

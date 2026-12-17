@@ -11,7 +11,6 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -26,8 +25,9 @@ import org.bson.types.ObjectId;
 public final class InMemoryCollectionStore implements CollectionStore {
     private static final long UNKNOWN = -1;
 
+    // A stored document is never modified, only replaced: snapshots and transactions share the documents.
     private final List<Document> documents = new ArrayList<>();
-    private final UniqueIndexes uniqueIndexes = new UniqueIndexes();
+    private final UniqueIndexes uniqueIndexes;
     private String fullName;
     private final Map<String, IndexMetadata> indexesByName = new LinkedHashMap<>();
     private final Clock clock;
@@ -44,6 +44,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
     InMemoryCollectionStore(final Clock clock) {
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.uniqueIndexes = new UniqueIndexes();
         final Document idIndexKey = new Document("_id", 1);
         indexesByName.put(
                 "_id_",
@@ -66,9 +67,8 @@ public final class InMemoryCollectionStore implements CollectionStore {
         this.clock = source.clock;
         this.fullName = source.fullName;
         this.options = source.options;
-        for (final Document sourceDocument : source.documents) {
-            this.documents.add(DocumentCopies.copy(sourceDocument));
-        }
+        this.uniqueIndexes = source.uniqueIndexes.share();
+        this.documents.addAll(source.documents);
         for (final Map.Entry<String, IndexMetadata> entry : source.indexesByName.entrySet()) {
             final IndexMetadata index = entry.getValue();
             this.indexesByName.put(
@@ -105,21 +105,20 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
     synchronized CollectionState snapshotState() {
         pruneExpiredDocuments();
-        return new CollectionState(copyDocuments(documents), listIndexes(), options);
+        return new CollectionState(documents, listIndexes(), options);
     }
 
     synchronized void replaceState(final CollectionState state) {
         Objects.requireNonNull(state, "state");
 
-        final List<Document> copiedDocuments = copyDocuments(state.documents());
         final Map<String, IndexMetadata> copiedIndexes = toIndexMetadataMap(state.indexes());
-        UniqueIndexes.requireUnique(fullName, copiedDocuments, copiedIndexes.values());
+        UniqueIndexes.requireUnique(fullName, state.documents(), copiedIndexes.values());
 
         if (changeLog != null) {
-            changeLog.recordStateChange(changeNamespace, documents, copiedDocuments);
+            changeLog.recordStateChange(changeNamespace, documents, state.documents());
         }
         documents.clear();
-        documents.addAll(copiedDocuments);
+        documents.addAll(state.documents());
         indexesByName.clear();
         indexesByName.putAll(copiedIndexes);
         uniqueIndexes.invalidate();
@@ -127,57 +126,153 @@ public final class InMemoryCollectionStore implements CollectionStore {
         options = state.options();
     }
 
-    static boolean statesEqual(final CollectionState left, final CollectionState right) {
-        if (left == null || right == null) {
-            return left == right;
+    /**
+     * Checks what a transaction changed between {@code baseline} and {@code transaction} against this collection and
+     * reserves its unique keys. The returned action then applies it and cannot fail. The caller holds this collection's
+     * lock until then, and calls {@link #cancelCommit} instead if another collection of the transaction conflicts.
+     */
+    synchronized Runnable prepareCommit(
+            final InMemoryCollectionStore baseline, final InMemoryCollectionStore transaction) {
+        pruneExpiredDocuments();
+        final List<TransactionChanges.Change> changes =
+                TransactionChanges.between(baseline.documents, transaction.documents);
+        // The transaction saw documents expire, which also happens here.
+        final List<TtlRule> ttlRules = baseline.ttlRules();
+        final long nowMillis = clock.millis();
+        changes.removeIf(change -> change.after() == null
+                && ttlRules.stream().anyMatch(rule -> rule.isExpired(change.before(), nowMillis)));
+
+        int position = 0;
+        for (final TransactionChanges.Change change : changes) {
+            if (change.before() != null) {
+                position = positionOf(change.before(), position);
+                if (position < 0) {
+                    throw commitConflict(change.before());
+                }
+            }
         }
-        return left.documents().equals(right.documents())
-                && left.indexes().equals(right.indexes())
-                && left.options().equals(right.options());
+        requireStillValid(changes, transaction.options);
+
+        final List<CollectionStore.IndexDefinition> baselineIndexes = baseline.listIndexes();
+        final List<CollectionStore.IndexDefinition> transactionIndexes = transaction.listIndexes();
+        if (!transactionIndexes.equals(baselineIndexes)) {
+            final Map<String, IndexMetadata> merged =
+                    toIndexMetadataMap(mergeIndexes(baselineIndexes, transactionIndexes, listIndexes()));
+            final List<Document> changed = new ArrayList<>(documents);
+            applyTo(changed, changes);
+            UniqueIndexes.requireUnique(fullName, changed, merged.values());
+            return () -> {
+                indexesByName.clear();
+                indexesByName.putAll(merged);
+                uniqueIndexes.invalidate();
+                applyCommit(changes);
+            };
+        }
+
+        uniqueIndexes.build(documents, indexesByName.values());
+        for (final TransactionChanges.Change change : changes) {
+            if (change.before() != null) {
+                uniqueIndexes.removed(change.before(), indexesByName.values());
+            }
+        }
+        for (final TransactionChanges.Change change : changes) {
+            if (change.after() != null) {
+                try {
+                    uniqueIndexes.requireInsertable(
+                            fullName, change.after(), null, documents, indexesByName.values());
+                } catch (final DuplicateKeyException taken) {
+                    // Another write took the key after the snapshot. The retry sees it and reports the duplicate.
+                    throw commitConflict(change.after());
+                }
+                uniqueIndexes.added(change.after(), indexesByName.values());
+            }
+        }
+        return () -> applyCommit(changes);
     }
 
-    static CollectionState mergeTransactionState(
-            final CollectionState baselineState,
-            final CollectionState transactionState,
-            final CollectionState currentState) {
-        final CollectionState baseline = baselineState == null ? emptyState() : baselineState;
-        final CollectionState transaction = transactionState == null ? emptyState() : transactionState;
-        final CollectionState current = currentState == null ? emptyState() : currentState;
+    /** Whether a transaction that started with {@code baseline} changed nothing here. */
+    synchronized boolean isUnchangedFrom(final InMemoryCollectionStore baseline) {
+        return this == baseline
+                || (TransactionChanges.between(baseline.documents, documents).isEmpty()
+                        && listIndexes().equals(baseline.listIndexes())
+                        && options.equals(baseline.options));
+    }
 
-        final List<Document> mergedDocuments = mergeTransactionDocuments(
-                baseline.documents(), transaction.documents(), current.documents());
+    synchronized void cancelCommit() {
+        uniqueIndexes.invalidate();
+    }
 
-        final List<CollectionStore.IndexDefinition> mergedIndexes = mergeIndexes(
-                baseline.indexes(),
-                transaction.indexes(),
-                current.indexes());
+    synchronized boolean isEmpty() {
+        return documents.isEmpty();
+    }
 
-        // Validation options cannot change inside a transaction, so the live ones win; a collection that only the
-        // transaction knows keeps its own.
-        final CollectionOptions mergedOptions =
-                currentState == null ? transaction.options() : current.options();
-        if (!mergedOptions.equals(transaction.options())) {
-            requireStillValid(baseline.documents(), transaction.documents(), mergedOptions);
+    private static WriteConflictException commitConflict(final Document document) {
+        return new WriteConflictException("commit transaction write conflict on _id=" + document.get("_id"));
+    }
+
+    private void applyCommit(final List<TransactionChanges.Change> changes) {
+        applyTo(documents, changes);
+        for (final TransactionChanges.Change change : changes) {
+            if (change.before() == null) {
+                recordInsert(change.after());
+            } else if (change.after() != null) {
+                recordUpdate(change.before(), change.after(), false);
+            }
         }
+        for (final TransactionChanges.Change change : changes) {
+            if (change.after() == null) {
+                recordDelete(change.before());
+            }
+        }
+        storedBytes = UNKNOWN;
+        evictBeyondCap();
+    }
 
-        return new CollectionState(mergedDocuments, mergedIndexes, mergedOptions);
+    private static void applyTo(final List<Document> documents, final List<TransactionChanges.Change> changes) {
+        final Map<Document, Document> replacements = new IdentityHashMap<>();
+        for (final TransactionChanges.Change change : changes) {
+            if (change.before() != null) {
+                replacements.put(change.before(), change.after());
+            }
+        }
+        if (!replacements.isEmpty()) {
+            documents.replaceAll(document ->
+                    replacements.containsKey(document) ? replacements.get(document) : document);
+            documents.removeIf(Objects::isNull);
+        }
+        for (final TransactionChanges.Change change : changes) {
+            if (change.before() == null) {
+                documents.add(change.after());
+            }
+        }
     }
 
     /**
      * The transaction checked its writes against the options of its snapshot. When those changed meanwhile the server
      * makes the transaction retry; here that is only needed if a written document no longer passes.
      */
-    private static void requireStillValid(
-            final List<Document> baseline, final List<Document> transaction, final CollectionOptions options) {
-        if (!options.enforced()) {
+    private void requireStillValid(
+            final List<TransactionChanges.Change> changes, final CollectionOptions checkedOptions) {
+        if (!options.enforced() || options.equals(checkedOptions)) {
             return;
         }
-        for (final Document written : diffDocuments(transaction, baseline)) {
-            if (!CollectionValidator.accepts(options.validator(), written)) {
+        for (final TransactionChanges.Change change : changes) {
+            if (change.after() != null && !CollectionValidator.accepts(options.validator(), change.after())) {
                 throw new WriteConflictException("commit transaction write conflict: the collection validator changed and"
-                        + " rejects _id=" + written.get("_id"));
+                        + " rejects _id=" + change.after().get("_id"));
             }
         }
+    }
+
+    /** Where a stored document is, or -1. The search starts at {@code from}, as callers go through the collection. */
+    private int positionOf(final Document stored, final int from) {
+        for (int offset = 0; offset < documents.size(); offset++) {
+            final int position = (from + offset) % documents.size();
+            if (documents.get(position) == stored) {
+                return position;
+            }
+        }
+        return -1;
     }
 
     public synchronized <T> T inLock(final Supplier<T> action) {
@@ -440,29 +535,13 @@ public final class InMemoryCollectionStore implements CollectionStore {
     @Override
     public synchronized List<Document> findAll() {
         pruneExpiredDocuments();
-        return copyMatchingDocuments(new Document(), CollationSupport.Config.simple());
+        return copyDocuments(documents);
     }
 
     @Override
     public synchronized Iterable<Document> scanAll() {
         pruneExpiredDocuments();
-        final List<Document> snapshot = List.copyOf(documents);
-        return () -> new Iterator<>() {
-            private int index = 0;
-
-            @Override
-            public boolean hasNext() {
-                return index < snapshot.size();
-            }
-
-            @Override
-            public Document next() {
-                if (!hasNext()) {
-                    throw new NoSuchElementException("no more documents");
-                }
-                return DocumentCopies.copy(snapshot.get(index++));
-            }
-        };
+        return List.copyOf(documents);
     }
 
     @Override
@@ -471,13 +550,25 @@ public final class InMemoryCollectionStore implements CollectionStore {
     }
 
     @Override
-    public synchronized List<Document> find(final Document filter, final CollationSupport.Config collation) {
+    public List<Document> find(final Document filter, final CollationSupport.Config collation) {
+        return copyDocuments(scan(filter, collation));
+    }
+
+    @Override
+    public synchronized Iterable<Document> scanCandidates(
+            final Document filter, final CollationSupport.Config collation) {
+        pruneExpiredDocuments();
+        return List.copyOf(uniqueIndexes.candidates(filter, collation, documents, indexesByName.values()));
+    }
+
+    @Override
+    public synchronized List<Document> scan(final Document filter, final CollationSupport.Config collation) {
         pruneExpiredDocuments();
         final Document effectiveFilter = filter == null ? new Document() : filter;
         QueryMatcher.validate(effectiveFilter);
         final CollationSupport.Config effectiveCollation =
                 collation == null ? CollationSupport.Config.simple() : collation;
-        return copyMatchingDocuments(effectiveFilter, effectiveCollation);
+        return matching(effectiveFilter, effectiveCollation, false);
     }
 
     @Override
@@ -493,11 +584,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             copiedPipeline.add(DocumentCopies.copy(stage));
         }
 
-        final List<Document> source = new ArrayList<>(documents.size());
-        for (final Document document : documents) {
-            source.add(DocumentCopies.copy(document));
-        }
-        return AggregationPipeline.execute(source, copiedPipeline);
+        return AggregationPipeline.execute(documents, copiedPipeline);
     }
 
     @Override
@@ -559,6 +646,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         }
 
         int modifiedCount = 0;
+        int position = 0;
         for (final Document document : matchedDocuments) {
             final Document updated = DocumentCopies.copy(document);
             final String matchedIndex = parsedUpdate.positional()
@@ -568,7 +656,12 @@ public final class InMemoryCollectionStore implements CollectionStore {
                             options.collation())
                     : null;
             if (UpdateApplier.apply(updated, parsedUpdate, matchedIndex)) {
-                replaceStored(document, updated, parsedUpdate.replacementStyle(), options.bypassDocumentValidation());
+                position = replaceStored(
+                        position,
+                        document,
+                        updated,
+                        parsedUpdate.replacementStyle(),
+                        options.bypassDocumentValidation());
                 modifiedCount++;
             }
         }
@@ -577,9 +670,11 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
     /**
      * Changes one stored document. Like the server, an update of several documents changes them one after the other: a
-     * failure leaves those before it updated, and a key freed by a later document is not free yet.
+     * failure leaves those before it updated, and a key freed by a later document is not free yet. The search for the
+     * document starts at {@code from}; its position is returned.
      */
-    private void replaceStored(
+    private int replaceStored(
+            final int from,
             final Document stored,
             final Document updated,
             final boolean replacement,
@@ -588,13 +683,13 @@ public final class InMemoryCollectionStore implements CollectionStore {
             throw CollectionValidator.failure(options.validator(), updated);
         }
         uniqueIndexes.requireInsertable(fullName, updated, stored, documents, indexesByName.values());
-        final Document before = changeLog == null ? null : DocumentCopies.copy(stored);
+        final int position = positionOf(stored, from);
         uniqueIndexes.removed(stored, indexesByName.values());
         storedBytes = UNKNOWN;
-        stored.clear();
-        stored.putAll(updated);
-        uniqueIndexes.added(stored, indexesByName.values());
-        recordUpdate(before, stored, replacement);
+        documents.set(position, updated);
+        uniqueIndexes.added(updated, indexesByName.values());
+        recordUpdate(stored, updated, replacement);
+        return position;
     }
 
     @Override
@@ -647,6 +742,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         }
 
         int modifiedCount = 0;
+        int position = 0;
         for (final Document document : matchedDocuments) {
             final Document result = runUpdatePipeline(document, effectivePipeline);
             final Document updated = withIdOf(document, result);
@@ -655,7 +751,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
                 modifiedCount++;
             }
             if (!UpdateApplier.identical(document, updated)) {
-                replaceStored(document, updated, false, options.bypassDocumentValidation());
+                position = replaceStored(position, document, updated, false, options.bypassDocumentValidation());
             }
         }
         return new UpdateManyResult(matchedDocuments.size(), modifiedCount);
@@ -757,12 +853,9 @@ public final class InMemoryCollectionStore implements CollectionStore {
             return;
         }
         replaceStored(
-                stored, updated, stage.whenMatched() == MergeStage.WhenMatched.REPLACE, bypassDocumentValidation);
-        final AggregationKey updatedKey = stage.storedKey(stored);
-        if (!updatedKey.equals(key)) {
-            storedByKey.remove(key);
-            storedByKey.put(updatedKey, stored);
-        }
+                0, stored, updated, stage.whenMatched() == MergeStage.WhenMatched.REPLACE, bypassDocumentValidation);
+        storedByKey.remove(key);
+        storedByKey.put(stage.storedKey(updated), updated);
     }
 
     private UpdateManyResult applyPipelineUpsert(
@@ -803,10 +896,6 @@ public final class InMemoryCollectionStore implements CollectionStore {
         final List<Document> deleted = matching(effectiveFilter, collation, false);
         removeStored(deleted);
         return new DeleteManyResult(deleted.size(), deleted.size());
-    }
-
-    private List<Document> copyMatchingDocuments(final Document filter, final CollationSupport.Config collation) {
-        return copyDocuments(matching(filter, collation, false));
     }
 
     /** The stored documents themselves, not copies. */
@@ -1039,170 +1128,12 @@ public final class InMemoryCollectionStore implements CollectionStore {
         return current;
     }
 
-    private static CollectionState emptyState() {
-        return new CollectionState(List.of(), List.of(), CollectionOptions.NONE);
-    }
-
     private static List<Document> copyDocuments(final List<Document> source) {
         final List<Document> copied = new ArrayList<>(source.size());
         for (final Document document : source) {
             copied.add(DocumentCopies.copy(Objects.requireNonNull(document, "document")));
         }
         return List.copyOf(copied);
-    }
-
-    private static List<Document> mergeTransactionDocuments(
-            final List<Document> baselineDocuments,
-            final List<Document> transactionDocuments,
-            final List<Document> currentDocuments) {
-        final Map<String, Document> baselineById = documentsById(baselineDocuments);
-        final Map<String, Document> transactionById = documentsById(transactionDocuments);
-        final Map<String, Document> currentById = documentsById(currentDocuments);
-        if (baselineById == null || transactionById == null || currentById == null) {
-            return mergeTransactionDocumentsByCanonical(baselineDocuments, transactionDocuments, currentDocuments);
-        }
-
-        // A document the transaction inserted, updated, or deleted conflicts when that same
-        // _id also differs from the transaction's baseline in the live collection.
-        final LinkedHashMap<String, Object> changedIds = new LinkedHashMap<>();
-        for (final Map.Entry<String, Document> entry : baselineById.entrySet()) {
-            if (!sameCanonical(entry.getValue(), transactionById.get(entry.getKey()))) {
-                changedIds.put(entry.getKey(), entry.getValue().get("_id"));
-            }
-        }
-        for (final Map.Entry<String, Document> entry : transactionById.entrySet()) {
-            if (!baselineById.containsKey(entry.getKey())) {
-                changedIds.put(entry.getKey(), entry.getValue().get("_id"));
-            }
-        }
-        for (final Map.Entry<String, Object> changed : changedIds.entrySet()) {
-            if (!sameCanonical(baselineById.get(changed.getKey()), currentById.get(changed.getKey()))) {
-                throw new WriteConflictException("commit transaction write conflict on _id=" + changed.getValue());
-            }
-        }
-
-        final List<Document> merged = new ArrayList<>(copyDocuments(currentDocuments));
-        for (final Map.Entry<String, Object> changed : changedIds.entrySet()) {
-            removeFirstDocumentById(merged, changed.getValue());
-            final Document transactionDocument = transactionById.get(changed.getKey());
-            if (transactionDocument != null) {
-                merged.add(DocumentCopies.copy(transactionDocument));
-            }
-        }
-        return merged;
-    }
-
-    private static List<Document> mergeTransactionDocumentsByCanonical(
-            final List<Document> baselineDocuments,
-            final List<Document> transactionDocuments,
-            final List<Document> currentDocuments) {
-        final List<Document> mergedDocuments = new ArrayList<>(copyDocuments(currentDocuments));
-        final List<Document> removedDocuments = diffDocuments(baselineDocuments, transactionDocuments);
-        for (final Document removedDocument : removedDocuments) {
-            final Object removedId = removedDocument.get("_id");
-            if (removedId != null && removeFirstDocumentById(mergedDocuments, removedId)) {
-                continue;
-            }
-            removeFirstDocumentByCanonical(mergedDocuments, removedDocument);
-        }
-
-        final List<Document> addedDocuments = diffDocuments(transactionDocuments, baselineDocuments);
-        for (final Document addedDocument : addedDocuments) {
-            final Object addedId = addedDocument.get("_id");
-            if (addedId != null) {
-                final boolean presentInBaseline = containsDocumentWithId(baselineDocuments, addedId);
-                final boolean presentInCurrent = containsDocumentWithId(mergedDocuments, addedId);
-                if (presentInCurrent && !presentInBaseline) {
-                    throw new WriteConflictException("commit transaction write conflict on _id=" + addedId);
-                }
-                removeFirstDocumentById(mergedDocuments, addedId);
-            }
-            mergedDocuments.add(DocumentCopies.copy(addedDocument));
-        }
-        return mergedDocuments;
-    }
-
-    private static Map<String, Document> documentsById(final List<Document> documents) {
-        final LinkedHashMap<String, Document> byId = new LinkedHashMap<>();
-        for (final Document document : documents) {
-            if (document == null || document.get("_id") == null) {
-                return null;
-            }
-            final String key = new Document("id", document.get("_id")).toJson();
-            if (byId.containsKey(key)) {
-                return null;
-            }
-            byId.put(key, document);
-        }
-        return byId;
-    }
-
-    private static boolean sameCanonical(final Document left, final Document right) {
-        if (left == null || right == null) {
-            return left == right;
-        }
-        return canonicalDocumentKey(left).equals(canonicalDocumentKey(right));
-    }
-
-    private static List<Document> diffDocuments(final List<Document> source, final List<Document> subtract) {
-        final Map<String, Integer> subtractCounts = new HashMap<>();
-        for (final Document document : subtract) {
-            subtractCounts.merge(canonicalDocumentKey(document), 1, Integer::sum);
-        }
-
-        final List<Document> difference = new ArrayList<>();
-        for (final Document document : source) {
-            final String key = canonicalDocumentKey(document);
-            final Integer remaining = subtractCounts.get(key);
-            if (remaining == null || remaining == 0) {
-                difference.add(DocumentCopies.copy(document));
-                continue;
-            }
-            if (remaining == 1) {
-                subtractCounts.remove(key);
-            } else {
-                subtractCounts.put(key, remaining - 1);
-            }
-        }
-        return difference;
-    }
-
-    private static boolean removeFirstDocumentById(final List<Document> documents, final Object targetId) {
-        final Iterator<Document> iterator = documents.iterator();
-        while (iterator.hasNext()) {
-            final Document candidate = iterator.next();
-            if (Objects.deepEquals(candidate.get("_id"), targetId)) {
-                iterator.remove();
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean containsDocumentWithId(final List<Document> documents, final Object targetId) {
-        for (final Document candidate : documents) {
-            if (Objects.deepEquals(candidate.get("_id"), targetId)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean removeFirstDocumentByCanonical(final List<Document> documents, final Document targetDocument) {
-        final String targetKey = canonicalDocumentKey(targetDocument);
-        final Iterator<Document> iterator = documents.iterator();
-        while (iterator.hasNext()) {
-            final Document candidate = iterator.next();
-            if (targetKey.equals(canonicalDocumentKey(candidate))) {
-                iterator.remove();
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static String canonicalDocumentKey(final Document document) {
-        return document.toJson();
     }
 
     private static List<CollectionStore.IndexDefinition> mergeIndexes(
@@ -1280,7 +1211,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             List<CollectionStore.IndexDefinition> indexes,
             CollectionStore.CollectionOptions options) {
         CollectionState {
-            documents = documents == null ? List.of() : copyDocuments(documents);
+            documents = documents == null ? List.of() : List.copyOf(documents);
             indexes = indexes == null ? List.of() : List.copyOf(indexes);
         }
     }

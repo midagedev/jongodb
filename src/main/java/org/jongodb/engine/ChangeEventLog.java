@@ -104,7 +104,7 @@ public final class ChangeEventLog {
             final Document previous = beforeById.remove(document.get("_id"));
             if (previous == null) {
                 recordInsert(namespace, document);
-            } else if (!previous.equals(document)) {
+            } else if (previous != document && !previous.equals(document)) {
                 recordUpdate(namespace, previous, document, false);
             }
         }

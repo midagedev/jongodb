@@ -22,7 +22,6 @@ All notable changes to this project are documented in this file.
 - `$graphLookup` `depthField` and `restrictSearchWithMatch`; `$lookup` with `localField`/`foreignField` and `pipeline` together.
 - `$merge` `on`, `let`, `whenMatched` (all modes, including a pipeline with `$$new`), and `whenNotMatched`; `$merge` and `$out` accept a target in another database.
 - Command-level `let` for `aggregate`, `find`, `update`, `delete`, `findAndModify`, and `bulkWrite`, and the `c` constants of an update statement. `count` and `distinct` reject `let`, as MongoDB 7.0 does; the option was ignored before.
-
 - Views: `create` with `viewOn` and `pipeline`, reads through them in every command and in `$lookup`, `$unionWith`, and `$graphLookup`, `collMod`, and `listCollections` with type `view`. Writes and index commands fail with `CommandNotSupportedOnView` (166).
 - Capped collections: `create` with `capped`, `size`, and `max`, `convertToCapped`, `collMod` `cappedSize`/`cappedMax`, and tailable cursors with and without `awaitData`. The oldest documents are dropped when a limit is exceeded.
 - A default `collation` on `create` applies to every command, index, and unique key of the collection that names no other. These options were rejected, so an application that creates such collections at startup failed.
@@ -38,6 +37,8 @@ All notable changes to this project are documented in this file.
 - `createIndexes` validates index specifications: key values and names, unknown options (197), compound TTL indexes, `sparse` together with `partialFilterExpression`, and operators a partial index does not allow (67). A document with two parallel arrays in a compound index is rejected (171).
 - `collation` requires a `locale` MongoDB knows (`ko`, not `ko_KR`).
 - Unique indexes keep their keys in hash maps: a single insert, update, or delete no longer reads the whole collection, and neither does a filter with an equality or `$in` condition on `_id` or another unique field. With 20,000 documents, `insertOne` went from 4.2 ms to 0.08 ms and `updateOne` by `_id` from 4.3 ms to 0.07 ms.
+- Transactions share unchanged documents with the collection instead of copying the whole database at the start and comparing all of it at commit. With 20,000 documents, a transaction with one insert took 148 ms and takes 6 ms; one that writes to another collection took 35 ms and takes 1 ms. An aggregation whose first `$match` names a unique field reads only the documents it names.
+- A transaction keeps the position of the documents it updates; they moved to the end of the collection.
 - `find({_id: {$in: [...]}})` without a sort returns documents in `_id` order, as the server's index scan does, instead of insertion order.
 - A multi-document update changes documents one after the other, as on the server: a failure leaves the earlier ones updated, and a key that a later document would free is still taken. It changed nothing on failure before.
 - `BadValue` errors carry code 2, as on the server, instead of 14. A filter error names the server's code where it has its own, such as 51091 for an invalid regular expression.
@@ -53,6 +54,8 @@ All notable changes to this project are documented in this file.
 - Default local project version moved to `0.1.13-SNAPSHOT`.
 
 ### Fixed
+- A transaction that changed several collections and conflicted in one of them left its changes in the others. A commit now applies everything or nothing.
+- A unique key that another write took during a transaction fails the commit with a retryable `WriteConflict` (112), as on the server, instead of an internal error.
 - Duplicate key errors name the collection and print values as the server does (`ObjectId('...')`), and carry `keyPattern` and `keyValue`. A unique index treats `[]` and `null` as different values.
 - A replacement without `_id` counts as a modification even if nothing changes, and a pipeline update that only changes a number type or the field order counts as one too.
 - `insert` stores `_id` as the first field, wherever the client put it.
