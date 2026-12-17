@@ -163,7 +163,7 @@ Adoption rule of thumb:
 | Multi-template same transaction manager path | Supported | Multiple namespaces can participate in one transaction envelope |
 | Out-of-scope write, different namespace during open transaction | Supported | Non-transactional writes are preserved after commit |
 | Out-of-scope write, same namespace with different `_id` | Supported | Non-transactional writes are preserved after commit |
-| Same `_id` touched by both transactional and non-transactional writes | Deterministic | Commit applies the transactional version for that `_id` |
+| Same `_id` touched by both transactional and non-transactional writes | Deterministic | Commit fails with `WriteConflict` (112) and the `TransientTransactionError` label; nothing of the transaction is applied |
 
 Not covered by this contract:
 - distributed transaction semantics

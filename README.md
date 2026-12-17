@@ -207,7 +207,7 @@ Official sync driver, one thread, 300 warm-up and 1,000 measured calls per opera
 | `updateOne` (`$set` + `$inc`) | 2.99 ms / 5.03 ms | 1.10 ms / 2.26 ms | 2.28 ms / 3.11 ms | 1.01 ms / 1.71 ms |
 | `aggregate` (`$match`, `$group`, `$sort`, `$limit`) | 11.40 ms / 13.04 ms | 5.85 ms / 6.82 ms | 24.88 ms / 30.07 ms | 7.70 ms / 8.65 ms |
 | `deleteOne` | 4.34 ms / 6.50 ms | 796 µs / 2.18 ms | 2.61 ms / 3.47 ms | 1.01 ms / 1.69 ms |
-Results for 100 documents are in the recorded runs. `jongodb` does not use indexes to plan reads (`explain` reports `COLLSCAN`), so its read latency grows with collection size while an indexed `mongod` read stays flat.
+Results for 100 documents are in the recorded runs. These runs predate 0.1.14. Apart from equality and `$in` conditions on a unique field, `jongodb` does not use indexes for reads (`explain` reports `COLLSCAN`), so its read latency grows with collection size while an indexed `mongod` read stays flat.
 
 </details>
 
@@ -288,7 +288,7 @@ This project targets integration-test compatibility for common Spring data paths
 | Aggregation | Core, join, bucket, `$densify`/`$fill`, `$setWindowFields`, `$graphLookup`, and `$merge`/`$out` stages, analytics accumulators, and command-level `let` | Full operator coverage not implemented |
 | Update operators | `$set`, `$setOnInsert`, `$inc`, `$mul`, `$min`, `$max`, `$unset`, `$rename`, `$currentDate`, `$addToSet`, `$push`, `$pull`, `$pullAll`, `$pop`, `$bit` | Every operator except `$rename` takes `$`, `$[]`, and `$[identifier]` (`arrayFilters`) paths; plus an aggregation-pipeline update subset |
 | Change streams | `$changeStream` on a collection, a database, or the cluster | Resume tokens, `fullDocument: updateLookup`, bounded in-memory journal |
-| Transactions | Single-process session/transaction flow | Namespace-aware commit merge + snapshot reads (`find`/`aggregate`/`countDocuments`) + deterministic retry labels/contracts |
+| Transactions | Single-process session/transaction flow | All-or-nothing commit with `WriteConflict` on overlapping writes + snapshot reads (`find`/`aggregate`/`countDocuments`) + deterministic retry labels/contracts |
 | Deployment profile | Standalone + single-node replica-set semantic profile | Replica-set profile exposes primary-only handshake/URI semantics for driver compatibility |
 | Wire protocol | `OP_MSG` + `OP_QUERY` | In-process ingress and standalone TCP launcher mode, with OP_QUERY namespace-based `$db` fallback |
 
@@ -343,7 +343,8 @@ Supported in current scope:
 - out-of-transaction writes in same namespace with different `_id` are preserved at commit
 
 Deterministic conflict policy:
-- if transactional and non-transactional writes target the same `_id`, commit applies the transactional version
+- a commit applies all of its changes or none
+- if another write changed a document the transaction also changed, or took a unique key the transaction writes, the commit fails with `WriteConflict` (112) and the `TransientTransactionError` label, so `withTransaction` and Spring's retry run it again
 
 Out of scope:
 - distributed transaction semantics

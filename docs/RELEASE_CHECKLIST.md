@@ -1,6 +1,6 @@
 # Release Checklist
 
-Status date: 2026-11-27
+Status date: 2026-12-17
 
 ## R3 Certification Sign-Off
 
@@ -31,7 +31,8 @@ Status date: 2026-11-27
 - `v0.1.11` release-candidate gates (2026-11-12, commit `51951e0`): CI Test Suite `43211389832`, Official Suite Sharded `43211405860`, R3 Failure Ledger `43211412878`, Complex Query Certification `43211384876`, R3 External Canary `43212987277` — all green.
 - `v0.1.12` release-candidate gates (2026-11-27, commit `5312333`): CI Test Suite `45926398512`, Official Suite Sharded `45938088753`, R3 Failure Ledger `45938092111`, Complex Query Certification `45926398463`, R3 External Canary `45938095464` — all green.
 - `v0.1.13` release-candidate gates (2026-11-27, commit `beebf96`): CI Test Suite `45940646635`, Official Suite Sharded `45940659093`, R3 Failure Ledger `45940661934`, Complex Query Certification `45940646653`, R3 External Canary `45940664997` — all green.
-- Next Java tag candidate: `v0.1.14`; regenerate certification artifacts against the release-candidate commit, not reuse historical tag evidence.
+- `v0.1.14` release-candidate gates (2026-12-17, commit `366dfe9`): CI Test Suite `49950337844`, Official Suite Sharded `49950342064` (strict, `total=1294`, `mismatch=0`), R3 Failure Ledger `49950347622`, Complex Query Certification `49950354823`, R3 External Canary `49950351424` — all green.
+- Next Java tag candidate: `v0.1.15`; regenerate certification artifacts against the release-candidate commit, not reuse historical tag evidence.
 
 ## Tagging Gate
 

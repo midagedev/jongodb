@@ -1,15 +1,15 @@
 # Compatibility Scorecard
 
-Status date: 2026-05-09
+Status date: 2026-12-17
 
 This scorecard tracks MongoDB UTF compatibility progress with a focus on `runOnRequirements not satisfied` reduction while preserving differential stability. Historical checkpoints below may not match the latest release-candidate artifacts; refresh this page from the RC workflow outputs before tagging.
 
-Latest release-candidate gate (`v0.1.9`, commit `b44be73`, run `25603109902`):
+Latest release-candidate gate (`v0.1.14`, commit `366dfe9`, run `49950342064`):
 
-- Official Suite Sharded strict gate: `total=1292`, `match=1292`, `mismatch=0`, `error=0`
-- R3 Failure Ledger: run `25603109886`, `failureCount=0`
-- Complex Query Certification: run `25603109905`, `mismatchCount=0`, `unsupportedByPolicyCount=0`
-- R3 External Canary: run `25603109900`, `projectCount=3`, `canaryFail=0`, `rollbackSuccess=3`
+- Official Suite Sharded strict gate: `total=1294`, `match=1294`, `mismatch=0`, `error=0`
+- R3 Failure Ledger: run `49950347622`, `failureCount=0`
+- Complex Query Certification: run `49950354823` (pack `complex-query-pack-v3`), `mismatchCount=0`, `unsupportedByPolicyCount=0`
+- R3 External Canary: run `49950351424`, `rollbackSuccess=3`
 
 ## Lane model
 

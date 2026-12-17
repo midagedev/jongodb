@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Default local project version moved to `0.1.14-SNAPSHOT`.
+
+## [0.1.14] - 2026-12-17
+
 ### Added
 - Aggregation expression variables: `$let`, `$map`, `$filter` (`limit`), and `$reduce` bind `$$this`, `$$value`, and named variables in nested scopes; `$$REMOVE` omits a field and `$$ROOT.x`/`$$CURRENT.x` paths resolve. An undefined variable fails with `Use of undefined variable`.
 - Aggregation array and set expressions: `$arrayElemAt`, `$first`, `$last`, `$in`, `$indexOfArray`, `$slice`, `$reverseArray`, `$concatArrays`, `$isArray`, `$range`, `$zip`, `$arrayToObject`, `$objectToArray`, `$anyElementTrue`, `$allElementsTrue`, `$sortArray`, `$setUnion`, `$setIntersection`, `$setDifference`, `$setEquals`, `$setIsSubset`, and `$switch`.
@@ -51,9 +56,9 @@ All notable changes to this project are documented in this file.
 - `findAndModify` applies `fields` with the same projection code as `find`, so `$slice`, `$elemMatch`, positional `$`, and paths through arrays work and mixed projections fail with 31254/31253.
 - `$unset` with a document, `$limit: 0`, and unknown stage options are errors, as on the server. `aggregate: 1` with a stage that needs a collection fails with `InvalidNamespace` (73) instead of `BadValue`.
 - `$percentile` and `$median` return an input value (the server's `approximate` method) instead of interpolating between two.
-- Default local project version moved to `0.1.13-SNAPSHOT`.
 
 ### Fixed
+- The testkit's real-mongod backend rejected an empty replacement document before sending it, which MongoDB accepts; the Official Suite strict gate reported two false mismatches.
 - A transaction that changed several collections and conflicted in one of them left its changes in the others. A commit now applies everything or nothing.
 - A unique key that another write took during a transaction fails the commit with a retryable `WriteConflict` (112), as on the server, instead of an internal error.
 - Duplicate key errors name the collection and print values as the server does (`ObjectId('...')`), and carry `keyPattern` and `keyValue`. A unique index treats `[]` and `null` as different values.
