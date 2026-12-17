@@ -14,23 +14,23 @@ class FindAndModifyCommandE2ETest {
 
         final BsonDocument updateWithRemove = dispatcher.dispatch(BsonDocument.parse(
                 "{\"findAndModify\":\"users\",\"$db\":\"app\",\"query\":{},\"remove\":true,\"update\":{\"$set\":{\"name\":\"neo\"}}}"));
-        assertCommandError(updateWithRemove, "BadValue");
+        assertCommandError(updateWithRemove, "FailedToParse");
 
         final BsonDocument updateArrayWithRemove = dispatcher.dispatch(BsonDocument.parse(
                 "{\"findAndModify\":\"users\",\"$db\":\"app\",\"query\":{},\"remove\":true,\"update\":[{\"$set\":{\"name\":\"neo\"}}]}"));
-        assertCommandError(updateArrayWithRemove, "BadValue");
+        assertCommandError(updateArrayWithRemove, "FailedToParse");
 
         final BsonDocument updateScalarWithRemove = dispatcher.dispatch(BsonDocument.parse(
                 "{\"findAndModify\":\"users\",\"$db\":\"app\",\"query\":{},\"remove\":true,\"update\":1}"));
-        assertCommandError(updateScalarWithRemove, "BadValue");
+        assertCommandError(updateScalarWithRemove, "FailedToParse");
 
         final BsonDocument newWithRemove = dispatcher.dispatch(BsonDocument.parse(
                 "{\"findAndModify\":\"users\",\"$db\":\"app\",\"query\":{},\"remove\":true,\"new\":true}"));
-        assertCommandError(newWithRemove, "BadValue");
+        assertCommandError(newWithRemove, "FailedToParse");
 
         final BsonDocument upsertWithRemove = dispatcher.dispatch(BsonDocument.parse(
                 "{\"findAndModify\":\"users\",\"$db\":\"app\",\"query\":{},\"remove\":true,\"upsert\":true}"));
-        assertCommandError(upsertWithRemove, "BadValue");
+        assertCommandError(upsertWithRemove, "FailedToParse");
     }
 
     @Test

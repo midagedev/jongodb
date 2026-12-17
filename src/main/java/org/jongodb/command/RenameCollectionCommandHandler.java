@@ -12,6 +12,11 @@ public final class RenameCollectionCommandHandler implements CommandHandler {
 
     @Override
     public BsonDocument handle(final BsonDocument command) {
+        final BsonValue database = command.get("$db");
+        if (database != null && database.isString() && !"admin".equals(database.asString().getValue())) {
+            return CommandErrors.error(
+                    "renameCollection may only be run against the admin database.", 13, "Unauthorized");
+        }
         final String from = AdminCommandSupport.string(command, "renameCollection");
         final String to = AdminCommandSupport.string(command, "to");
         if (from == null || to == null) {

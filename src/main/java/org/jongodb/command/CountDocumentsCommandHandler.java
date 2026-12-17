@@ -56,7 +56,7 @@ public final class CountDocumentsCommandHandler implements CommandHandler {
                 return CommandErrors.typeMismatch("skip must be an integer");
             }
             if (parsedSkip < 0) {
-                return CommandErrors.badValue("skip must be a non-negative integer");
+                return CommandErrors.negativeField("skip", parsedSkip);
             }
             skip = parsedSkip;
         }
@@ -70,10 +70,8 @@ public final class CountDocumentsCommandHandler implements CommandHandler {
             if (parsedLimit == null) {
                 return CommandErrors.typeMismatch("limit must be an integer");
             }
-            if (parsedLimit < 0) {
-                return CommandErrors.badValue("limit must be a non-negative integer");
-            }
-            limit = parsedLimit;
+            // A negative limit means the same as its absolute value.
+            limit = Math.abs(parsedLimit);
         }
 
         final List<BsonDocument> matches;

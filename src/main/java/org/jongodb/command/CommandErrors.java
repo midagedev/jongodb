@@ -62,6 +62,14 @@ final class CommandErrors {
         return error("BSON field '" + request + "." + field + "' is an unknown field.", 40415, "IDLUnknownField");
     }
 
+    static BsonDocument negativeField(final String field, final long value) {
+        return location(51024, "BSON field '" + field + "' value must be >= 0, actual value '" + value + "'");
+    }
+
+    static BsonDocument missingField(final String field) {
+        return error("BSON field '" + field + "' is missing but a required field", 40414, "IDLFailedToParse");
+    }
+
     static BsonDocument typeMismatch(final String message) {
         return error(message, CODE_TYPE_MISMATCH, "TypeMismatch");
     }
@@ -191,7 +199,20 @@ final class CommandErrors {
         return error(message, CODE_INVALID_ID_FIELD, "InvalidIdField");
     }
 
-    private static String typeName(final BsonType type) {
+    /** A number other than zero or {@code true}: what the server takes for a set flag. */
+    static boolean truthy(final BsonValue value) {
+        return value != null
+                && (value.isBoolean()
+                        ? value.asBoolean().getValue()
+                        : value.isNumber() && value.asNumber().doubleValue() != 0);
+    }
+
+    static String render(final BsonValue value) {
+        final String wrapped = new BsonDocument("v", value).toJson();
+        return wrapped.substring(wrapped.indexOf(':') + 2, wrapped.length() - 1);
+    }
+
+    static String typeName(final BsonType type) {
         return switch (type) {
             case INT32 -> "int";
             case INT64 -> "long";

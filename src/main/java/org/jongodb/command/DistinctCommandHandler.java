@@ -41,7 +41,10 @@ public final class DistinctCommandHandler implements CommandHandler {
         final CollationSupport.Config collation = CrudCommandOptionValidator.collationOrSimple(command, "collation");
 
         final BsonValue keyValue = command.get("key");
-        if (keyValue == null || !keyValue.isString()) {
+        if (keyValue == null) {
+            return CommandErrors.missingField("distinct.key");
+        }
+        if (!keyValue.isString()) {
             return CommandErrors.typeMismatch("key must be a string");
         }
 

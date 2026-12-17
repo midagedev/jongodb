@@ -13,7 +13,25 @@ import org.bson.Document;
 public final class CollationSupport {
     private static final Set<String> SUPPORTED_OPTIONS = Set.of("locale", "strength", "caseLevel");
 
+    private static final Set<String> UNSUPPORTED_OPTIONS = Set.of(
+            "caseFirst", "numericOrdering", "alternate", "maxVariable", "normalization", "backwards", "version");
+    /** What MongoDB 7.0 accepts. It has no regional variants beyond these: {@code ko_KR} is an error there. */
+    private static final Set<String> LOCALES = Set.of((
+                    "af am ar as az be bg bn bo bs bs_Cyrl ca chr cs cy da de de_AT dsb dz ee el en en_US en_US_POSIX eo "
+                    + "es et fa fa_AF fi fil fo fr fr_CA ga gl gu ha haw he hi hr hsb hu hy id ig is it ja ka kk kl km kn "
+                    + "ko kok ky lb lkt ln lo lt lv mk ml mn mr ms mt my nb ne nl nn om or pa pl ps pt ro ru se si simple "
+                    + "sk sl smn sq sr sr_Latn sv sw ta te th to tr ug uk ur vi wae yi yo zh zh_Hant zu")
+            .split(" "));
+
     private CollationSupport() {}
+
+    public static boolean isKnownOption(final String optionName) {
+        return SUPPORTED_OPTIONS.contains(optionName) || UNSUPPORTED_OPTIONS.contains(optionName);
+    }
+
+    public static boolean isKnownLocale(final String locale) {
+        return LOCALES.contains(locale);
+    }
 
     /** A collation with the server's defaults filled in, as {@code listIndexes} reports it. */
     public static BsonDocument describe(final BsonDocument collation) {
@@ -159,8 +177,8 @@ public final class CollationSupport {
             if (parsed == null) {
                 throw new IllegalArgumentException("collation.strength must be an integer");
             }
-            if (parsed < 1 || parsed > 4) {
-                throw new IllegalArgumentException("collation.strength must be between 1 and 4");
+            if (parsed < 1 || parsed > 5) {
+                throw new IllegalArgumentException("collation.strength must be between 1 and 5");
             }
             return parsed.intValue();
         }
@@ -186,8 +204,8 @@ public final class CollationSupport {
                 case 1 -> Collator.PRIMARY;
                 case 2 -> Collator.SECONDARY;
                 case 3 -> Collator.TERTIARY;
-                case 4 -> Collator.IDENTICAL;
-                default -> throw new IllegalArgumentException("collation.strength must be between 1 and 4");
+                case 4, 5 -> Collator.IDENTICAL;
+                default -> throw new IllegalArgumentException("collation.strength must be between 1 and 5");
             };
         }
 

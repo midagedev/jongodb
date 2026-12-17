@@ -57,7 +57,7 @@ public final class ListIndexesCommandHandler implements CommandHandler {
         for (final CommandStore.IndexMetadata index : indexes) {
             final BsonDocument metadata = new BsonDocument()
                     .append("v", new BsonInt32(2))
-                    .append("key", index.key().clone())
+                    .append("key", IndexSpecification.reportedKey(index.key()).clone())
                     .append("name", new BsonString(index.name()));
             // The _id index is always unique; the server does not say so here.
             if (index.unique() && !"_id_".equals(index.name())) {
@@ -76,6 +76,9 @@ public final class ListIndexesCommandHandler implements CommandHandler {
                 metadata.append("expireAfterSeconds", index.expireAfterSeconds() <= Integer.MAX_VALUE
                         ? new BsonInt32(index.expireAfterSeconds().intValue())
                         : new BsonInt64(index.expireAfterSeconds()));
+            }
+            if (index.options() != null) {
+                metadata.putAll(index.options());
             }
             indexDocuments.add(metadata);
         }

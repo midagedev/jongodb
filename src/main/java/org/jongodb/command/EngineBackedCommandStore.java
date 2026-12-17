@@ -300,13 +300,14 @@ public final class EngineBackedCommandStore implements CommandStore {
                     index.sparse(),
                     index.partialFilterExpression() == null ? null : toDocument(index.partialFilterExpression()),
                     index.collation() == null ? null : toDocument(index.collation()),
-                    index.expireAfterSeconds()));
+                    index.expireAfterSeconds(),
+                    index.options() == null ? null : toDocument(index.options())));
         }
 
         try {
             final CollectionStore.CreateIndexesResult result = collectionStore.createIndexes(List.copyOf(converted));
             return new CreateIndexesResult(result.numIndexesBefore(), result.numIndexesAfter(), !existedBefore);
-        } catch (final InMemoryCollectionStore.IndexConflictException exception) {
+        } catch (final IllegalArgumentException | InMemoryCollectionStore.IndexConflictException exception) {
             if (!existedBefore) {
                 engineStore.dropCollection(database, collection);
             }
@@ -330,7 +331,8 @@ public final class EngineBackedCommandStore implements CommandStore {
                     index.sparse(),
                     index.partialFilterExpression() == null ? null : toBsonDocument(index.partialFilterExpression()),
                     index.collation() == null ? null : toBsonDocument(index.collation()),
-                    index.expireAfterSeconds()));
+                    index.expireAfterSeconds(),
+                    index.options() == null ? null : toBsonDocument(index.options())));
         }
         return List.copyOf(converted);
     }
@@ -539,7 +541,7 @@ public final class EngineBackedCommandStore implements CommandStore {
         return source == null || source.isEmpty() ? new Document() : toDocument(source);
     }
 
-    private static Document toDocument(final BsonDocument source) {
+    static Document toDocument(final BsonDocument source) {
         if (source.isEmpty()) {
             return new Document();
         }

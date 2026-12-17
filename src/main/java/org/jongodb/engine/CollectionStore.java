@@ -134,6 +134,7 @@ public interface CollectionStore {
         }
     }
 
+    /** @param options settings kept for {@code listIndexes} only, such as {@code hidden} or text weights; may be null */
     record IndexDefinition(
             String name,
             Document key,
@@ -141,16 +142,18 @@ public interface CollectionStore {
             boolean sparse,
             Document partialFilterExpression,
             Document collation,
-            Long expireAfterSeconds) {
+            Long expireAfterSeconds,
+            Document options) {
         public IndexDefinition {
             key = key == null ? null : DocumentCopies.copy(key);
             partialFilterExpression =
                     partialFilterExpression == null ? null : DocumentCopies.copy(partialFilterExpression);
             collation = collation == null ? null : DocumentCopies.copy(collation);
+            options = options == null ? null : DocumentCopies.copy(options);
         }
 
         public IndexDefinition(final String name, final Document key, final boolean unique) {
-            this(name, key, unique, false, null, null, null);
+            this(name, key, unique, false, null, null, null, null);
         }
 
         public IndexDefinition(
@@ -160,7 +163,18 @@ public interface CollectionStore {
                 final boolean sparse,
                 final Document partialFilterExpression,
                 final Long expireAfterSeconds) {
-            this(name, key, unique, sparse, partialFilterExpression, null, expireAfterSeconds);
+            this(name, key, unique, sparse, partialFilterExpression, null, expireAfterSeconds, null);
+        }
+
+        public IndexDefinition(
+                final String name,
+                final Document key,
+                final boolean unique,
+                final boolean sparse,
+                final Document partialFilterExpression,
+                final Document collation,
+                final Long expireAfterSeconds) {
+            this(name, key, unique, sparse, partialFilterExpression, collation, expireAfterSeconds, null);
         }
     }
 

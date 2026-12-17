@@ -68,7 +68,7 @@ public final class UpdateCommandHandler implements CommandHandler {
             final BsonDocument updateDocument;
             final BsonArray updatePipeline;
             if (updateValue == null) {
-                return CommandErrors.typeMismatch("u must be a document or array");
+                return CommandErrors.missingField("update.updates.u");
             } else if (updateValue.isDocument()) {
                 updateDocument = updateValue.asDocument();
                 updatePipeline = null;

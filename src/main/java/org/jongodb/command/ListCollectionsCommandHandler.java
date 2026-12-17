@@ -10,6 +10,7 @@ import org.bson.BsonInt32;
 import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.BsonValue;
+import org.jongodb.engine.QueryMatcher;
 
 public final class ListCollectionsCommandHandler implements CommandHandler {
     private final CommandStore store;
@@ -57,7 +58,9 @@ public final class ListCollectionsCommandHandler implements CommandHandler {
         final List<BsonDocument> collectionDocuments = new ArrayList<>();
         for (final CommandStore.CollectionMetadata collection : store.listCollections(database)) {
             final BsonDocument metadata = collectionDocument(collection, nameOnly);
-            if (matchesFilter(metadata, filter)) {
+            if (filter.isEmpty()
+                    || QueryMatcher.matches(
+                            EngineBackedCommandStore.toDocument(metadata), EngineBackedCommandStore.toDocument(filter))) {
                 collectionDocuments.add(metadata);
             }
         }
@@ -106,37 +109,6 @@ public final class ListCollectionsCommandHandler implements CommandHandler {
             options.append("validationAction", new BsonString(validation.validationAction()));
         }
         return options;
-    }
-
-    private static boolean matchesFilter(final BsonDocument document, final BsonDocument filter) {
-        if (filter == null || filter.isEmpty()) {
-            return true;
-        }
-        for (final String key : filter.keySet()) {
-            final BsonValue expected = filter.get(key);
-            final BsonValue actual = valueAtPath(document, key);
-            if (actual == null || !actual.equals(expected)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static BsonValue valueAtPath(final BsonDocument document, final String path) {
-        if (path == null || path.isEmpty()) {
-            return null;
-        }
-        BsonValue current = document;
-        for (final String segment : path.split("\\.")) {
-            if (!current.isDocument()) {
-                return null;
-            }
-            current = current.asDocument().get(segment);
-            if (current == null) {
-                return null;
-            }
-        }
-        return current;
     }
 
     private static CursorBatch parseCursorBatch(final BsonValue cursorValue) {

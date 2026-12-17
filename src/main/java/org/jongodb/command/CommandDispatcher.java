@@ -104,6 +104,11 @@ public final class CommandDispatcher {
             return CommandErrors.commandNotFound(commandName);
         }
 
+        final BsonDocument syntaxError = CommandSyntax.validate(commandName, command);
+        if (syntaxError != null) {
+            return syntaxError;
+        }
+
         final ValidationResult validation = transactionValidator.validate(commandName, command);
         if (validation.error() != null) {
             return validation.error();

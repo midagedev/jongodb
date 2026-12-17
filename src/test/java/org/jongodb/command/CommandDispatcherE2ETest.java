@@ -288,9 +288,9 @@ class CommandDispatcherE2ETest {
                 "{\"count\":\"users\",\"query\":{},\"skip\":1.5}"));
         assertCommandError(countSkipTypeMismatch, "TypeMismatch");
 
-        final BsonDocument countLimitBadValue = dispatcher.dispatch(BsonDocument.parse(
-                "{\"count\":\"users\",\"query\":{},\"limit\":-1}"));
-        assertCommandError(countLimitBadValue, "BadValue");
+        final BsonDocument countSkipNegative = dispatcher.dispatch(BsonDocument.parse(
+                "{\"count\":\"users\",\"query\":{},\"skip\":-1}"));
+        assertCommandError(countSkipNegative, 51024, "Location51024");
     }
 
     @Test
@@ -305,9 +305,9 @@ class CommandDispatcherE2ETest {
                 "{\"countDocuments\":\"users\",\"filter\":{},\"skip\":1.5}"));
         assertCommandError(skipTypeMismatch, "TypeMismatch");
 
-        final BsonDocument limitBadValue = dispatcher.dispatch(BsonDocument.parse(
-                "{\"countDocuments\":\"users\",\"filter\":{},\"limit\":-1}"));
-        assertCommandError(limitBadValue, "BadValue");
+        final BsonDocument skipNegative = dispatcher.dispatch(BsonDocument.parse(
+                "{\"countDocuments\":\"users\",\"filter\":{},\"skip\":-1}"));
+        assertCommandError(skipNegative, 51024, "Location51024");
     }
 
     @Test
@@ -647,11 +647,10 @@ class CommandDispatcherE2ETest {
         final CommandDispatcher dispatcher = new CommandDispatcher(store);
 
         final BsonDocument response = dispatcher.dispatch(BsonDocument.parse(
-                "{\"createIndexes\":\"users\",\"$db\":\"app\",\"indexes\":[{\"name\":\"email_1\",\"key\":{\"email\":1},\"sparse\":true,\"partialFilterExpression\":{\"email\":{\"$exists\":true}},\"collation\":{\"locale\":\"en\",\"strength\":2},\"expireAfterSeconds\":3600}]}"));
+                "{\"createIndexes\":\"users\",\"$db\":\"app\",\"indexes\":[{\"name\":\"email_1\",\"key\":{\"email\":1},\"partialFilterExpression\":{\"email\":{\"$exists\":true}},\"collation\":{\"locale\":\"en\",\"strength\":2},\"expireAfterSeconds\":3600}]}"));
 
         assertEquals(1.0, response.get("ok").asNumber().doubleValue());
         assertEquals(1, store.lastCreateIndexesRequests.size());
-        assertTrue(store.lastCreateIndexesRequests.get(0).sparse());
         assertEquals(
                 true,
                 store.lastCreateIndexesRequests
@@ -691,12 +690,12 @@ class CommandDispatcherE2ETest {
         assertCommandError(partialTypeMismatch, "TypeMismatch");
 
         final BsonDocument ttlTypeMismatch = dispatcher.dispatch(BsonDocument.parse(
-                "{\"createIndexes\":\"users\",\"$db\":\"app\",\"indexes\":[{\"name\":\"email_1\",\"key\":{\"email\":1},\"expireAfterSeconds\":1.5}]}"));
-        assertCommandError(ttlTypeMismatch, "TypeMismatch");
+                "{\"createIndexes\":\"users\",\"$db\":\"app\",\"indexes\":[{\"name\":\"email_1\",\"key\":{\"email\":1},\"expireAfterSeconds\":\"1\"}]}"));
+        assertCommandError(ttlTypeMismatch, 67, "CannotCreateIndex");
 
         final BsonDocument ttlBadValue = dispatcher.dispatch(BsonDocument.parse(
                 "{\"createIndexes\":\"users\",\"$db\":\"app\",\"indexes\":[{\"name\":\"email_1\",\"key\":{\"email\":1},\"expireAfterSeconds\":-1}]}"));
-        assertCommandError(ttlBadValue, "BadValue");
+        assertCommandError(ttlBadValue, 67, "CannotCreateIndex");
 
         final BsonDocument collationTypeMismatch = dispatcher.dispatch(BsonDocument.parse(
                 "{\"createIndexes\":\"users\",\"$db\":\"app\",\"indexes\":[{\"name\":\"email_1\",\"key\":{\"email\":1},\"collation\":\"en\"}]}"));
@@ -712,7 +711,7 @@ class CommandDispatcherE2ETest {
         final CommandDispatcher dispatcher = new CommandDispatcher(new EngineBackedCommandStore(new InMemoryEngineStore()));
 
         final BsonDocument createIndexResponse = dispatcher.dispatch(BsonDocument.parse(
-                "{\"createIndexes\":\"users\",\"$db\":\"app\",\"indexes\":[{\"name\":\"email_1\",\"key\":{\"email\":1},\"unique\":true,\"sparse\":true,\"partialFilterExpression\":{\"email\":{\"$exists\":true}},\"collation\":{\"locale\":\"en\"},\"expireAfterSeconds\":3600}]}"));
+                "{\"createIndexes\":\"users\",\"$db\":\"app\",\"indexes\":[{\"name\":\"email_1\",\"key\":{\"email\":1},\"unique\":true,\"partialFilterExpression\":{\"email\":{\"$exists\":true}},\"collation\":{\"locale\":\"en\"},\"expireAfterSeconds\":3600}]}"));
         assertEquals(1.0, createIndexResponse.get("ok").asNumber().doubleValue());
 
         final BsonDocument listIndexesResponse =
@@ -736,7 +735,6 @@ class CommandDispatcherE2ETest {
         assertEquals("email_1", index.getString("name").getValue());
         assertEquals(1, index.getDocument("key").getInt32("email").getValue());
         assertEquals(true, index.getBoolean("unique").getValue());
-        assertEquals(true, index.getBoolean("sparse").getValue());
         assertEquals(
                 true,
                 index.getDocument("partialFilterExpression")

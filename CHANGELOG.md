@@ -25,6 +25,9 @@ All notable changes to this project are documented in this file.
 - A failing statement in `update`, `delete`, or `insert` is reported in `writeErrors`, as on the server, so drivers throw `MongoWriteException` or `MongoBulkWriteException` with the counts of the other statements instead of `MongoCommandException`; unordered writes run the remaining statements. Features jongodb does not support still fail the whole command.
 - `listIndexes` has the server's shape: no `unique` on `_id_`, no `ns`, an int32 `expireAfterSeconds`, collations with their defaults, and `NamespaceNotFound` (26) for a missing collection. `drop` of a missing collection and `create` of an existing one with the same options succeed, as on MongoDB 7.0.
 - `insert` rejects an `_id` that is an array, a regular expression, or undefined (53), and an empty batch fails with `InvalidLength` (16). The `count` response no longer has an extra `count` field.
+- Commands are checked as the server checks them: an unknown field in `insert`, `update`, `delete`, `aggregate`, `count`, `createIndexes`, and others is an error (40415), as are a missing required field (40414), a negative `maxTimeMS`, and an invalid collection name (73). Typos in raw commands were ignored before.
+- `createIndexes` validates index specifications: key values and names, unknown options (197), compound TTL indexes, `sparse` together with `partialFilterExpression`, and operators a partial index does not allow (67). A document with two parallel arrays in a compound index is rejected (171).
+- `collation` requires a `locale` MongoDB knows (`ko`, not `ko_KR`).
 - `BadValue` errors carry code 2, as on the server, instead of 14. A filter error names the server's code where it has its own, such as 51091 for an invalid regular expression.
 - An unexpected failure while handling a command now answers with error code 1 (`InternalError`) instead of closing the connection.
 - `create` and `collMod` no longer ignore `validator`, so fixtures that violate their own validator now fail.
@@ -36,6 +39,8 @@ All notable changes to this project are documented in this file.
 - Default local project version moved to `0.1.13-SNAPSHOT`.
 
 ### Fixed
+- `insert` stores `_id` as the first field, wherever the client put it.
+- `listIndexes` reports `hidden`, `background`, text index weights and language, and 2dsphere versions, and state export keeps them. `listCollections` filters accept query operators.
 - `collation` applies to `update` and `delete` (filter, `$` position, `$pull`, `$addToSet`, `arrayFilters`); it was checked and then ignored, so those commands could miss documents. A `hint` naming a missing index fails on `update`, `delete`, and `findAndModify`.
 - `update` without `upsert` and `delete` no longer create a missing collection.
 - Rejected updates carry the server's error code: 9 for an unknown operator, 14 for `$inc` on text, 28 for a path through a scalar, 40 for conflicting paths, 66 for a change of `_id`.
