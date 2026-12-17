@@ -28,7 +28,7 @@ Certification context:
 | `listCollections` | Partial | Cursor-shaped collection metadata subset for fixture discovery; `options` reports the validation options |
 | `drop` | Partial | A missing collection is not an error, as on MongoDB 7.0 |
 | `dropDatabase` | Partial | Database-scoped cleanup subset |
-| `update` | Partial | Failing statements are reported in `writeErrors`; ordered stops at the first, unordered continues. Supports the operator set listed under Update Semantics (including array operators `$push`/`$pull`/`$pullAll`/`$pop`); aggregation-pipeline updates support MongoDB's update-stage allowlist with the expression subset below |
+| `update` | Partial | Failing statements are reported in `writeErrors`; ordered stops at the first, unordered continues. Supports the operator set listed under Update Semantics with positional and `arrayFilters` paths; aggregation-pipeline updates support MongoDB's update-stage allowlist with the expression subset below |
 | `delete` | Supported | `limit` 0/1; failing statements are reported in `writeErrors` |
 | `bulkWrite` | Partial | The command, not the driver's `MongoCollection.bulkWrite`, which sends `insert`/`update`/`delete` and works in both modes. Ordered mode only (`ordered=true`); supports `insertOne/updateOne/updateMany/deleteOne/deleteMany/replaceOne` and stops on first write error |
 | `clientBulkWrite` | Partial | UTF importer subset rewrites ordered single-namespace models to `bulkWrite`; mixed namespaces, `ordered=false`, and `verboseResults=true` are deterministic unsupported paths |
@@ -36,9 +36,9 @@ Certification context:
 | `countDocuments` | Partial | Filter + skip/limit + hint/readConcern; collation subset applied to filter comparison |
 | `runCommand` | Partial | UTF importer subset supports `ping`, `buildInfo`, `listIndexes`, `listCollections`, `count`, `distinct`, `drop`, `dropDatabase`; other command names fail with deterministic unsupported reasons |
 | `replaceOne` | Partial | Rewrites to single replacement `update` path (`multi=false`) |
-| `findAndModify` | Partial | Selects and writes one document atomically under the collection lock; `sort` orders like `find` |
-| `findOneAndUpdate` | Partial | Rewrites to `findAndModify`; supports operator and expression-based pipeline updates, `arrayFilters` subset, and projection include/exclude subset (including `_id` override) |
-| `findOneAndReplace` | Partial | Rewrites to `findAndModify`; replacement updates only; supports projection include/exclude subset (including `_id` override) |
+| `findAndModify` | Partial | Selects and writes one document atomically under the collection lock; `sort` orders like `find`, `fields` projects like `find` (also with `remove: true`) |
+| `findOneAndUpdate` | Partial | Rewrites to `findAndModify`; supports operator and expression-based pipeline updates, `arrayFilters`, and the `find` projections |
+| `findOneAndReplace` | Partial | Rewrites to `findAndModify`; replacement updates only; supports the `find` projections |
 | `commitTransaction`, `abortTransaction` | Supported | Session/txn envelope supported |
 | `listDatabases` | Partial | `databases`/`totalSize`/`nameOnly`; `filter` is top-level equality only; `sizeOnDisk` is the logical BSON size (no disk); admin/local/config are not synthesized |
 | `create` | Partial | Explicit creation, `NamespaceExists` (48) when the collection exists with other options. `validator`, `validationLevel`, and `validationAction` are stored and enforced (see Document Validation). Ignored options: `storageEngine`, `indexOptionDefaults`, `autoIndexId`, `changeStreamPreAndPostImages`, `recordPreImages`. Rejected (`NotImplemented`): `capped`/`size`/`max`, `timeseries`, `clusteredIndex`, `viewOn`/`pipeline`, `collation`, `encryptedFields`, `expireAfterSeconds` |
@@ -139,21 +139,23 @@ Not implemented or partial:
 ## Update Semantics
 
 Supported:
-- operator updates: `$set`, `$setOnInsert`, `$inc`, `$mul`, `$min`, `$max`, `$unset`, `$rename`, `$currentDate`, `$addToSet`, `$push` (`$each`/`$position`/`$sort`/`$slice`), `$pull`, `$pullAll`, `$pop`
-- `arrayFilters` subset for `$set`/`$unset` paths using `$[identifier]` bindings
+- operator updates: `$set`, `$setOnInsert`, `$inc`, `$mul`, `$min`, `$max`, `$unset`, `$rename`, `$currentDate`, `$addToSet`, `$push` (`$each`/`$position`/`$sort`/`$slice`), `$pull`, `$pullAll`, `$pop`, `$bit`
+- paths, for every operator except `$rename` (which rejects them, as on the server): positional `$` (index from the query predicate the server would pick), `$[]`, `$[identifier]` with `arrayFilters` (nested, several identifiers, `$and`/`$or`), and array indexes with null padding
+- conflicting paths, changes of `_id`, and paths through scalars are rejected; new fields are added in the server's order
 - update pipeline stages: `$addFields`/`$set`, `$project`/`$unset`, and `$replaceRoot`/`$replaceWith`
 - update pipeline expressions: the aggregation expression set listed under Aggregation Stages
 - replacement updates (with `multi=false`)
-- upsert for operator and replacement forms
+- upsert for operator and replacement forms; fields come from equality, `$eq`, `$and`, and single-element `$in`/`$all`/`$or` conditions, `_id` first and the others in query order (the server does not define theirs)
 - same update constraints apply to `bulkWrite` update/replace operations
 
 Not supported:
-- advanced `arrayFilters` forms (unsupported operators, missing bindings, unsupported path/operator combinations)
-- positional updates (`$`, `$[]`)
 - update operators outside the supported set
 - update pipeline stages outside MongoDB's update-stage allowlist
 - aggregation expressions outside the listed subset
 - replacement updates with `multi=true`
+
+Different from the server:
+- an update with `multi=true` that fails on one document leaves every document unchanged; the server keeps the ones it had already updated
 
 ## R3 Query/Update Corpus Exclusions
 
@@ -164,7 +166,6 @@ differential parity counts:
 - `clientBulkWrite` with mixed namespaces, `ordered=false`, or `verboseResults=true`
 - dot/dollar insert payload forms outside the deterministic insert subset; dollar-prefixed subfields under `_id` fail with `code=52`
 - `runCommand` command names outside the imported subset (`ping`, `buildInfo`, `listIndexes`, `listCollections`, `count`, `distinct`, `drop`, `dropDatabase`)
-- update operations using unsupported `arrayFilters` forms (outside `$set`/`$unset` subset)
 - update pipeline forms outside the supported stage/expression subsets listed above
 - replacement updates requested with `multi=true`
 

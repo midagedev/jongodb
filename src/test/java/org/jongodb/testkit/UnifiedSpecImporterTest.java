@@ -2218,9 +2218,9 @@ class UnifiedSpecImporterTest {
     }
 
     @Test
-    void skipsClientBulkWriteIdentifierOnlyArrayFiltersAsNoOpSubset() throws IOException {
+    void importsClientBulkWriteIdentifierOnlyArrayFilters() throws IOException {
         Files.writeString(
-                tempDir.resolve("client-bulk-write-arrayfilters-noop.json"),
+                tempDir.resolve("client-bulk-write-arrayfilters.json"),
                 """
                 {
                   "database_name": "app",
@@ -2246,11 +2246,11 @@ class UnifiedSpecImporterTest {
         final UnifiedSpecImporter importer = new UnifiedSpecImporter();
         final UnifiedSpecImporter.ImportResult result = importer.importCorpus(tempDir);
 
-        assertEquals(0, result.importedCount());
+        assertEquals(1, result.importedCount());
         assertEquals(0, result.unsupportedCount());
-        assertTrue(result.skippedCases().stream().anyMatch(skipped ->
-                skipped.kind() == UnifiedSpecImporter.SkipKind.SKIPPED
-                        && skipped.reason().contains("no executable operations after setup/policy filtering")));
+        final Scenario scenario = result.importedScenarios().get(0).scenario();
+        assertEquals("bulkWrite", scenario.commands().get(0).commandName());
+        assertTrue(scenario.commands().get(0).payload().toString().contains("arrayFilters"));
     }
 
     @Test

@@ -944,13 +944,6 @@ public final class UnifiedSpecImporter {
             final Map<String, Object> operationArguments = asStringObjectMap(
                     requestDocument.get(operationName),
                     "clientBulkWrite model operation arguments");
-            final String normalizedOperationName = operationName.toLowerCase(Locale.ROOT);
-            if (("updateone".equals(normalizedOperationName) || "updatemany".equals(normalizedOperationName))
-                    && hasIdentifierOnlyArrayFilters(operationArguments.get("arrayFilters"))) {
-                throw new DeterministicNoOpOperationException(
-                        "clientBulkWrite update arrayFilters deterministic no-op subset");
-            }
-
             final CollectionTarget currentNamespace = readClientBulkWriteNamespace(
                     operationArguments,
                     defaultDatabase,
@@ -972,22 +965,6 @@ public final class UnifiedSpecImporter {
         bulkWriteArguments.put("ordered", ordered);
         bulkWriteArguments.put("requests", List.copyOf(requests));
         return bulkWrite(bulkWriteArguments, resolved.database(), resolved.collection());
-    }
-
-    private static boolean hasIdentifierOnlyArrayFilters(final Object arrayFiltersValue) {
-        if (arrayFiltersValue == null) {
-            return false;
-        }
-        final List<Object> arrayFilters = asList(arrayFiltersValue, "clientBulkWrite.arguments.arrayFilters");
-        for (final Object filterValue : arrayFilters) {
-            final Map<String, Object> filter = asStringObjectMap(filterValue, "clientBulkWrite arrayFilter");
-            for (final String key : filter.keySet()) {
-                if (!key.contains(".")) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private static CollectionTarget readClientBulkWriteNamespace(

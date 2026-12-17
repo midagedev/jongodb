@@ -86,9 +86,8 @@ public interface CollectionStore {
             final Document update,
             final boolean multi,
             final boolean upsert,
-            final List<Document> arrayFilters,
-            final boolean bypassDocumentValidation) {
-        return update(filter, update, multi, upsert, arrayFilters);
+            final WriteOptions options) {
+        return update(filter, update, multi, upsert, options.arrayFilters());
     }
 
     default UpdateManyResult updateMany(final Document filter, final Document update) {
@@ -108,11 +107,32 @@ public interface CollectionStore {
             final List<Document> pipeline,
             final boolean multi,
             final boolean upsert,
-            final boolean bypassDocumentValidation) {
+            final WriteOptions options) {
         return updatePipeline(filter, pipeline, multi, upsert);
     }
 
     DeleteManyResult deleteMany(Document filter);
+
+    default DeleteManyResult deleteMany(final Document filter, final CollationSupport.Config collation) {
+        return deleteMany(filter);
+    }
+
+    /**
+     * @param selectedBy the query that has already chosen the document, for a write whose filter only names it by
+     *     {@code _id} (findAndModify). {@code $} in a path follows this query, and the collation then applies to it
+     *     instead of the filter. Null when the filter itself is the query.
+     */
+    record WriteOptions(
+            List<Document> arrayFilters,
+            CollationSupport.Config collation,
+            Document selectedBy,
+            boolean bypassDocumentValidation) {
+        public static final WriteOptions DEFAULTS = new WriteOptions(List.of(), CollationSupport.Config.simple(), null, false);
+
+        CollationSupport.Config filterCollation() {
+            return selectedBy == null ? collation : CollationSupport.Config.simple();
+        }
+    }
 
     record IndexDefinition(
             String name,

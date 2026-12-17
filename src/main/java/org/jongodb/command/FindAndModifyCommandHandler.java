@@ -80,7 +80,7 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
                 : command.get("fields");
         final Projection.Parsed projection;
         if (fieldsValue == null) {
-            projection = null;
+            projection = Projection.parse(null);
         } else if (!fieldsValue.isDocument()) {
             return CommandErrors.typeMismatch("projection must be a document");
         } else {
@@ -88,6 +88,9 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
                 projection = Projection.parse(fieldsValue.asDocument());
             } catch (final Projection.Failure failure) {
                 return FindCommandHandler.projectionError(failure);
+            }
+            if (returnNew && fieldsValue.asDocument().keySet().stream().anyMatch(field -> field.endsWith(".$"))) {
+                return CommandErrors.badValue("cannot use a positional projection and return the new document");
             }
         }
 
@@ -117,19 +120,19 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
         } else {
             updatePipeline = null;
         }
-        final UpdateArrayFiltersSubset.ParseResult parsedArrayFilters =
-                UpdateArrayFiltersSubset.parse(command.get("arrayFilters"));
-        if (parsedArrayFilters.error() != null) {
-            return parsedArrayFilters.error();
+        final UpdateArrayFilters.ParseResult arrayFilters = UpdateArrayFilters.parse(command.get("arrayFilters"));
+        if (arrayFilters.error() != null) {
+            return arrayFilters.error();
         }
-        if (remove && !parsedArrayFilters.parsed().isEmpty()) {
+        if (remove && !arrayFilters.filters().isEmpty()) {
             return CommandErrors.badValue("arrayFilters is not allowed when remove=true");
         }
-        if (updatePipeline != null && !parsedArrayFilters.parsed().isEmpty()) {
+        if (updatePipeline != null && !arrayFilters.filters().isEmpty()) {
             return CommandErrors.badValue("arrayFilters is not allowed with pipeline updates");
         }
 
         try {
+            IndexHint.resolve(store, database, collection, command);
             final CommandStore.FindAndModifyOutcome outcome = CrudCommandOptionValidator.writeStore(store, command).findAndModify(
                     database,
                     collection,
@@ -141,11 +144,10 @@ public final class FindAndModifyCommandHandler implements CommandHandler {
                             update,
                             updatePipeline,
                             upsert,
-                            parsedArrayFilters.parsed().filters()));
+                            arrayFilters.filters()));
             if (remove) {
-                final BsonDocument value =
-                        outcome.before() == null ? null : Projection.apply(outcome.before(), projection, query);
-                return removeSuccessResponse(outcome.matched(), value);
+                return removeSuccessResponse(
+                        outcome.matched(), Projection.apply(outcome.before(), projection, query));
             }
             final BsonDocument raw = returnNew ? outcome.after() : outcome.before();
             return successResponse(

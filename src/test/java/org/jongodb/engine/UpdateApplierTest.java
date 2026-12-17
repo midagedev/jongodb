@@ -25,7 +25,6 @@ class UpdateApplierTest {
                         .append("$unset", new Document("status", true));
 
         UpdateApplier.ParsedUpdate parsed = UpdateApplier.parse(update);
-        UpdateApplier.validateApplicable(target, parsed);
 
         assertTrue(UpdateApplier.apply(target, parsed));
         assertEquals("Seoul", target.get("profile", Document.class).getString("city"));
@@ -42,7 +41,6 @@ class UpdateApplierTest {
                         .append("$unset", new Document("missing", true));
 
         UpdateApplier.ParsedUpdate parsed = UpdateApplier.parse(update);
-        UpdateApplier.validateApplicable(target, parsed);
 
         assertFalse(UpdateApplier.apply(target, parsed));
         assertEquals(5, target.getInteger("count"));
@@ -60,7 +58,6 @@ class UpdateApplierTest {
                 .append("$min", new Document("stats.minimum", 5).append("firstSeenAt", older));
 
         final UpdateApplier.ParsedUpdate parsed = UpdateApplier.parse(update);
-        UpdateApplier.validateApplicable(target, parsed);
 
         assertTrue(UpdateApplier.apply(target, parsed));
         assertEquals(4_000.0d, target.getDouble("duration"));
@@ -96,7 +93,7 @@ class UpdateApplierTest {
     }
 
     @Test
-    void validateApplicableRejectsNonNumericIncTarget() {
+    void applyRejectsNonNumericIncTarget() {
         Document target = new Document("count", "oops");
         Document update = new Document("$inc", new Document("count", 1));
 
@@ -105,8 +102,8 @@ class UpdateApplierTest {
         IllegalArgumentException error =
                 assertThrows(
                         IllegalArgumentException.class,
-                        () -> UpdateApplier.validateApplicable(target, parsed));
-        assertTrue(error.getMessage().contains("$inc target"));
+                        () -> UpdateApplier.apply(target, parsed));
+        assertTrue(error.getMessage().contains("Cannot apply $inc to a value of non-numeric type"));
     }
 
     @Test
@@ -115,11 +112,11 @@ class UpdateApplierTest {
                 assertThrows(
                         IllegalArgumentException.class,
                         () -> UpdateApplier.parse(new Document("$bogus", new Document("a", 1))));
-        assertTrue(error.getMessage().contains("unsupported update operator"));
+        assertTrue(error.getMessage().contains("Unknown modifier: $bogus"));
     }
 
     @Test
-    void validateApplicableRejectsWritesThroughScalarPathSegment() {
+    void applyRejectsWritesThroughScalarPathSegment() {
         Document target = new Document("profile", "string");
         Document update = new Document("$set", new Document("profile.city", "Seoul"));
 
@@ -128,8 +125,8 @@ class UpdateApplierTest {
         IllegalArgumentException error =
                 assertThrows(
                         IllegalArgumentException.class,
-                        () -> UpdateApplier.validateApplicable(target, parsed));
-        assertTrue(error.getMessage().contains("non-document segment"));
+                        () -> UpdateApplier.apply(target, parsed));
+        assertTrue(error.getMessage().contains("Cannot create field 'city' in element {profile: \"string\"}"));
     }
 
     @Test
@@ -141,7 +138,6 @@ class UpdateApplierTest {
         Document replacement = new Document("name", "new");
 
         UpdateApplier.ParsedUpdate parsed = UpdateApplier.parse(replacement);
-        UpdateApplier.validateApplicable(target, parsed);
 
         assertTrue(UpdateApplier.apply(target, parsed));
         assertEquals(1, target.getInteger("_id"));
@@ -159,17 +155,8 @@ class UpdateApplierTest {
         IllegalArgumentException error =
                 assertThrows(
                         IllegalArgumentException.class,
-                        () -> UpdateApplier.validateApplicable(target, parsed));
-        assertTrue(error.getMessage().contains("immutable field '_id'"));
-    }
-
-    @Test
-    void parseRejectsPositionalPathUpdates() {
-        IllegalArgumentException error =
-                assertThrows(
-                        IllegalArgumentException.class,
-                        () -> UpdateApplier.parse(new Document("$set", new Document("items.$.qty", 1))));
-        assertTrue(error.getMessage().contains("positional and array filter updates are not supported"));
+                        () -> UpdateApplier.apply(target, parsed));
+        assertTrue(error.getMessage().contains("(immutable) field '_id' was found to have been altered"));
     }
 
     @Test
@@ -187,7 +174,6 @@ class UpdateApplierTest {
         List<Document> arrayFilters = List.of(new Document("hot.qty", new Document("$gte", 3)));
 
         UpdateApplier.ParsedUpdate parsed = UpdateApplier.parse(update, arrayFilters);
-        UpdateApplier.validateApplicable(target, parsed);
 
         assertTrue(UpdateApplier.apply(target, parsed));
         assertEquals(1, target.getList("items", Document.class).get(0).getInteger("qty"));
@@ -200,17 +186,7 @@ class UpdateApplierTest {
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class,
                 () -> UpdateApplier.parse(new Document("$set", new Document("items.$[e].qty", 1)), List.of()));
-        assertTrue(error.getMessage().contains("arrayFilters must be specified"));
-    }
-
-    @Test
-    void parseRejectsArrayFilterPathOnUnsupportedOperator() {
-        IllegalArgumentException error = assertThrows(
-                IllegalArgumentException.class,
-                () -> UpdateApplier.parse(
-                        new Document("$inc", new Document("items.$[e].qty", 1)),
-                        List.of(new Document("e.qty", new Document("$gte", 2)))));
-        assertTrue(error.getMessage().contains("arrayFilters currently support only $set/$unset"));
+        assertTrue(error.getMessage().contains("No array filter found for identifier 'e' in path 'items.$[e].qty'"));
     }
 
     @Test
@@ -221,7 +197,6 @@ class UpdateApplierTest {
                         .append("$setOnInsert", new Document("createdAt", "insert-only"));
 
         UpdateApplier.ParsedUpdate parsed = UpdateApplier.parse(update);
-        UpdateApplier.validateApplicable(target, parsed);
 
         assertTrue(UpdateApplier.apply(target, parsed));
         assertEquals("after", target.getString("name"));
@@ -236,7 +211,6 @@ class UpdateApplierTest {
                         .append("$setOnInsert", new Document("createdAt", "inserted"));
 
         UpdateApplier.ParsedUpdate parsed = UpdateApplier.parse(update);
-        UpdateApplier.validateApplicableForUpsertInsert(target, parsed);
 
         assertTrue(UpdateApplier.applyForUpsertInsert(target, parsed));
         assertEquals("Ada", target.getString("name"));
@@ -245,14 +219,13 @@ class UpdateApplierTest {
 
     private static boolean run(Document target, Document update) {
         UpdateApplier.ParsedUpdate parsed = UpdateApplier.parse(update);
-        UpdateApplier.validateApplicable(target, parsed);
         return UpdateApplier.apply(target, parsed);
     }
 
     private static void assertRejected(Document target, Document update, String message) {
         UpdateApplier.ParsedUpdate parsed = UpdateApplier.parse(update);
         IllegalArgumentException error = assertThrows(
-                IllegalArgumentException.class, () -> UpdateApplier.validateApplicable(target, parsed));
+                IllegalArgumentException.class, () -> UpdateApplier.apply(target, parsed));
         assertTrue(error.getMessage().contains(message), error.getMessage());
     }
 
@@ -266,7 +239,7 @@ class UpdateApplierTest {
 
     @Test
     void pushRejectsNonArrayTarget() {
-        assertRejected(new Document("tags", "x"), new Document("$push", new Document("tags", 1)), "$push target");
+        assertRejected(new Document("tags", "x"), new Document("$push", new Document("tags", 1)), "must be an array but is of type string");
     }
 
     @Test
@@ -316,9 +289,10 @@ class UpdateApplierTest {
     }
 
     @Test
-    void pushRejectsModifiersWithoutEach() {
-        assertThrows(IllegalArgumentException.class, () -> UpdateApplier.parse(
-                new Document("$push", new Document("a", new Document("$slice", 1)))));
+    void pushWithoutEachAppendsDocumentThatLooksLikeAModifier() {
+        Document target = new Document("a", new java.util.ArrayList<>(List.of(1)));
+        assertTrue(run(target, new Document("$push", new Document("a", new Document("$slice", 1)))));
+        assertEquals(List.of(1, new Document("$slice", 1)), target.get("a"));
     }
 
     @Test
@@ -341,7 +315,7 @@ class UpdateApplierTest {
     @Test
     void pullIsNoOpForMissingFieldAndRejectsNonArray() {
         assertFalse(run(new Document(), new Document("$pull", new Document("a", 1))));
-        assertRejected(new Document("a", 1), new Document("$pull", new Document("a", 1)), "$pull target");
+        assertRejected(new Document("a", 1), new Document("$pull", new Document("a", 1)), "Cannot apply $pull to a non-array value");
     }
 
     @Test
@@ -353,7 +327,7 @@ class UpdateApplierTest {
         assertFalse(run(new Document(), new Document("$pullAll", new Document("a", List.of(1)))));
         assertThrows(IllegalArgumentException.class,
                 () -> UpdateApplier.parse(new Document("$pullAll", new Document("a", 1))));
-        assertRejected(new Document("a", "x"), new Document("$pullAll", new Document("a", List.of(1))), "$pullAll target");
+        assertRejected(new Document("a", "x"), new Document("$pullAll", new Document("a", List.of(1))), "Cannot apply $pull to a non-array value");
     }
 
     @Test
@@ -367,7 +341,7 @@ class UpdateApplierTest {
         assertFalse(run(new Document(), new Document("$pop", new Document("a", 1))));
         assertThrows(IllegalArgumentException.class,
                 () -> UpdateApplier.parse(new Document("$pop", new Document("a", 2))));
-        assertRejected(new Document("a", 1), new Document("$pop", new Document("a", 1)), "$pop target");
+        assertRejected(new Document("a", 1), new Document("$pop", new Document("a", 1)), "contains an element of non-array type 'int'");
     }
 
     @Test
@@ -383,7 +357,7 @@ class UpdateApplierTest {
         assertEquals(0L, target.get("missingLong"));
         assertEquals(0.0d, target.get("missingDouble"));
         assertFalse(run(target, new Document("$mul", new Document("i", 1))));
-        assertRejected(new Document("a", "x"), new Document("$mul", new Document("a", 2)), "$mul target");
+        assertRejected(new Document("a", "x"), new Document("$mul", new Document("a", 2)), "Cannot apply $mul to a value of non-numeric type");
         assertThrows(IllegalArgumentException.class,
                 () -> UpdateApplier.parse(new Document("$mul", new Document("a", "2"))));
     }
@@ -416,12 +390,5 @@ class UpdateApplierTest {
         assertTrue(target.get("t") instanceof BsonTimestamp);
         assertThrows(IllegalArgumentException.class,
                 () -> UpdateApplier.parse(new Document("$currentDate", new Document("a", new Document("$type", "x")))));
-    }
-
-    @Test
-    void newOperatorsRejectArrayFilterPaths() {
-        assertThrows(IllegalArgumentException.class, () -> UpdateApplier.parse(
-                new Document("$push", new Document("a.$[x].b", 1)),
-                List.of(new Document("x.k", 1))));
     }
 }

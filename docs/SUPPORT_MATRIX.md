@@ -25,7 +25,7 @@ Source artifact: `build/reports/r2-compatibility/r2-support-manifest.json`.
 | `aggregation.expression-operators` | aggregation | Partial | Conditional/`$switch`, variables (`$let`/`$map`/`$filter`/`$reduce`), array, set, arithmetic, conversion, string/regex, date, and object operators; `$function`/`$accumulator` and other unlisted operators fail fast |
 | `index.unique-sparse-partial` | index | Supported | Unique/sparse/partial |
 | `index.collation-metadata` | index | Supported | Collation metadata round-trip |
-| `index.collation-semantic` | index | Partial | Subset: locale/strength/caseLevel on query-sort-distinct and unique index checks |
+| `index.collation-semantic` | index | Partial | Subset: locale/strength/caseLevel on query, sort, distinct, update, delete, and unique index checks |
 | `index.ttl-runtime-tier0` | index | Partial | Lazy pruning for single-field non-partial TTL indexes with date-like values |
 | `transactions-single-session` | transaction | Supported | Session + txn flow with namespace-aware commit merge and deterministic same-`_id` resolution |
 | `transactions-retryable-advanced` | transaction | Partial | Deterministic retry contract for commit/abort replay and transaction error-label semantics (`TransientTransactionError`, `UnknownTransactionCommitResult`) within single-process scope |

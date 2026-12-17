@@ -50,9 +50,6 @@ public final class ReplaceOneCommandHandler implements CommandHandler {
         } catch (final ValidationException validationException) {
             return mapValidationError(validationException);
         }
-        if (replacement.isEmpty()) {
-            return CommandErrors.badValue("replacement must not be empty");
-        }
         if (CommandCanonicalizer.containsTopLevelOperator(replacement)) {
             return CommandErrors.badValue("replacement document must not contain update operators");
         }

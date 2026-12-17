@@ -10,9 +10,14 @@ import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.BulkWriteOptions;
+import com.mongodb.client.model.Collation;
+import com.mongodb.client.model.CollationStrength;
 import com.mongodb.client.model.DeleteOneModel;
+import com.mongodb.client.model.DeleteOptions;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.UpdateOneModel;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
@@ -61,6 +66,58 @@ class WriteErrorDriverTest {
     }
 
     @Test
+    void rejectedUpdatesCarryTheServerCode() {
+        assertEquals(14, writeErrorCode(() -> users.updateOne(Filters.eq(2), Updates.inc("n", 1))));
+        assertEquals(66, writeErrorCode(() -> users.updateOne(Filters.eq(2), Updates.set("_id", 9))));
+        assertEquals(28, writeErrorCode(() -> users.updateOne(Filters.eq(2), Updates.set("n.x", 9))));
+        assertEquals(
+                40,
+                writeErrorCode(() -> users.updateOne(
+                        Filters.eq(2), Updates.combine(Updates.set("n", 1), Updates.inc("n", 1)))));
+        assertEquals(
+                9, writeErrorCode(() -> users.updateOne(Filters.eq(2), new Document("$bad", new Document("n", 1)))));
+        assertEquals(
+                9, writeErrorCode(() -> users.updateOne(Filters.eq(2), new Document("$setOnInsert", 1))));
+        assertEquals(
+                2,
+                writeErrorCode(() -> users.updateOne(
+                        Filters.eq(2), Updates.set("n", 1), new UpdateOptions().hintString("missing"))));
+    }
+
+    @Test
+    void collationSelectsTheDocumentsOfUpdatesAndDeletes() {
+        final Collation ignoreCase =
+                Collation.builder().locale("en").collationStrength(CollationStrength.SECONDARY).build();
+        users.insertMany(List.of(
+                new Document("_id", "A").append("email", "x").append("tag", "Red"),
+                new Document("_id", "a").append("email", "y").append("tag", "red")));
+
+        assertEquals(
+                2,
+                users.updateMany(
+                                Filters.eq("tag", "RED"),
+                                Updates.set("n", 1),
+                                new UpdateOptions().collation(ignoreCase))
+                        .getMatchedCount());
+        assertEquals(
+                "a",
+                users.findOneAndUpdate(
+                                Filters.eq("tag", "RED"),
+                                Updates.set("seen", true),
+                                new FindOneAndUpdateOptions()
+                                        .collation(ignoreCase)
+                                        .sort(new Document("email", -1))
+                                        .returnDocument(ReturnDocument.AFTER))
+                        .get("_id"));
+        // The update touched only the document it returned, although "_id" values are equal under the collation.
+        assertEquals(1, users.countDocuments(Filters.eq("seen", true)));
+        assertEquals(
+                2,
+                users.deleteMany(Filters.eq("tag", "RED"), new DeleteOptions().collation(ignoreCase))
+                        .getDeletedCount());
+    }
+
+    @Test
     void malformedFilterInUpdateAndDeleteIsAWriteException() {
         final Document malformed = new Document("$bad", 1);
         assertEquals(2, writeErrorCode(() -> users.updateOne(malformed, Updates.set("n", 1))));
@@ -94,6 +151,17 @@ class WriteErrorDriverTest {
                                 new DeleteOneModel<>(Filters.eq(1))),
                         new BulkWriteOptions().ordered(false)));
         assertEquals(1, deletes.getWriteResult().getDeletedCount());
+    }
+
+    @Test
+    void writesThatMatchNothingDoNotCreateTheCollection() {
+        final MongoCollection<Document> missing = client.getDatabase("app").getCollection("missing");
+        missing.updateOne(Filters.eq(1), Updates.set("a", 1));
+        missing.deleteMany(new Document());
+        assertEquals(2, writeErrorCode(() -> missing.deleteOne(new Document("$bad", 1))));
+
+        assertEquals(
+                List.of("users"), client.getDatabase("app").listCollectionNames().into(new java.util.ArrayList<>()));
     }
 
     @Test

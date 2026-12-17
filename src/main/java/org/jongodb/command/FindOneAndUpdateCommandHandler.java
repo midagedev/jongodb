@@ -1,6 +1,5 @@
 package org.jongodb.command;
 
-import java.util.Set;
 import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
 import org.bson.BsonString;
@@ -8,11 +7,6 @@ import org.bson.BsonValue;
 import org.jongodb.command.CommandCanonicalizer.ValidationException;
 
 public final class FindOneAndUpdateCommandHandler implements CommandHandler {
-    private static final Set<String> SUPPORTED_OPERATORS =
-            Set.of(
-                    "$set", "$setOnInsert", "$inc", "$min", "$max", "$unset", "$addToSet", "$push", "$pull",
-                    "$pullAll", "$pop", "$mul", "$rename", "$currentDate");
-
     private final FindAndModifyCommandHandler findAndModifyCommandHandler;
 
     public FindOneAndUpdateCommandHandler(final CommandStore store) {
@@ -86,17 +80,16 @@ public final class FindOneAndUpdateCommandHandler implements CommandHandler {
             return mapValidationError(validationException);
         }
 
-        final UpdateArrayFiltersSubset.ParseResult parsedArrayFilters =
-                UpdateArrayFiltersSubset.parse(command.get("arrayFilters"));
-        if (parsedArrayFilters.error() != null) {
-            return parsedArrayFilters.error();
+        final UpdateArrayFilters.ParseResult arrayFilters = UpdateArrayFilters.parse(command.get("arrayFilters"));
+        if (arrayFilters.error() != null) {
+            return arrayFilters.error();
         }
-        if (pipelineUpdate && !parsedArrayFilters.parsed().isEmpty()) {
+        if (pipelineUpdate && !arrayFilters.filters().isEmpty()) {
             return CommandErrors.badValue("arrayFilters is not allowed with pipeline updates");
         }
 
         if (!pipelineUpdate) {
-            optionError = validateOperatorUpdateDocument(update.asDocument(), parsedArrayFilters.parsed());
+            optionError = validateOperatorUpdateDocument(update.asDocument());
             if (optionError != null) {
                 return optionError;
             }
@@ -127,15 +120,14 @@ public final class FindOneAndUpdateCommandHandler implements CommandHandler {
         CommandCanonicalizer.appendIfPresent(command, translatedFindAndModify, "hint");
         CommandCanonicalizer.appendIfPresent(command, translatedFindAndModify, "collation");
         CommandCanonicalizer.appendIfPresent(command, translatedFindAndModify, "bypassDocumentValidation");
-        if (!parsedArrayFilters.parsed().isEmpty()) {
-            translatedFindAndModify.append("arrayFilters", parsedArrayFilters.parsed().toBsonArray());
+        if (!arrayFilters.filters().isEmpty()) {
+            translatedFindAndModify.append("arrayFilters", arrayFilters.toBsonArray());
         }
 
         return findAndModifyCommandHandler.handle(translatedFindAndModify);
     }
 
-    private static BsonDocument validateOperatorUpdateDocument(
-            final BsonDocument update, final UpdateArrayFiltersSubset.ParsedArrayFilters parsedArrayFilters) {
+    private static BsonDocument validateOperatorUpdateDocument(final BsonDocument update) {
         if (update.isEmpty()) {
             return CommandErrors.badValue("update must not be empty");
         }
@@ -143,54 +135,7 @@ public final class FindOneAndUpdateCommandHandler implements CommandHandler {
         if (!update.getFirstKey().startsWith("$")) {
             return CommandErrors.badValue("update document must contain update operators");
         }
-        for (final String key : update.keySet()) {
-            if (!key.startsWith("$")) {
-                return CommandErrors.badValue("update document must contain update operators");
-            }
-        }
-
-        for (final String key : update.keySet()) {
-            if (!SUPPORTED_OPERATORS.contains(key)) {
-                return CommandErrors.badValue("unsupported update operator: " + key);
-            }
-        }
-
-        final BsonValue setValue = update.get("$set");
-        if (setValue != null && !setValue.isDocument()) {
-            return CommandErrors.typeMismatch("$set must be a document");
-        }
-
-        final BsonValue setOnInsertValue = update.get("$setOnInsert");
-        if (setOnInsertValue != null && !setOnInsertValue.isDocument()) {
-            return CommandErrors.typeMismatch("$setOnInsert must be a document");
-        }
-
-        final BsonValue incValue = update.get("$inc");
-        if (incValue != null && !incValue.isDocument()) {
-            return CommandErrors.typeMismatch("$inc must be a document");
-        }
-
-        final BsonValue minValue = update.get("$min");
-        if (minValue != null && !minValue.isDocument()) {
-            return CommandErrors.typeMismatch("$min must be a document");
-        }
-
-        final BsonValue maxValue = update.get("$max");
-        if (maxValue != null && !maxValue.isDocument()) {
-            return CommandErrors.typeMismatch("$max must be a document");
-        }
-
-        final BsonValue unsetValue = update.get("$unset");
-        if (unsetValue != null && !unsetValue.isDocument()) {
-            return CommandErrors.typeMismatch("$unset must be a document");
-        }
-
-        final BsonValue addToSetValue = update.get("$addToSet");
-        if (addToSetValue != null && !addToSetValue.isDocument()) {
-            return CommandErrors.typeMismatch("$addToSet must be a document");
-        }
-
-        return UpdateArrayFiltersSubset.validateUpdatePaths(update, parsedArrayFilters);
+        return null;
     }
 
     private static BsonDocument mapValidationError(final ValidationException validationException) {
