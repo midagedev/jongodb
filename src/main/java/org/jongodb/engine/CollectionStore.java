@@ -24,13 +24,13 @@ public interface CollectionStore {
         throw new UnsupportedFeatureException("aggregation.stage.$merge", "$merge is not supported by this store");
     }
 
-    default ValidationOptions validationOptions() {
-        return ValidationOptions.NONE;
+    default CollectionOptions options() {
+        return CollectionOptions.NONE;
     }
 
     /** Applies the non-null options on top of the current ones; an empty validator removes the validator. */
-    default void modifyValidation(final ValidationOptions changes) {
-        throw new UnsupportedOperationException("modifyValidation is not supported");
+    default void modifyOptions(final CollectionOptions changes) {
+        throw new UnsupportedOperationException("modifyOptions is not supported");
     }
 
     CreateIndexesResult createIndexes(List<IndexDefinition> indexes);
@@ -179,14 +179,35 @@ public interface CollectionStore {
     }
 
     /**
-     * Validation settings as the client gave them. A null component was never set, which {@code listCollections}
-     * reports by leaving it out; {@code strict} and {@code error} then apply.
+     * Collection options as the client gave them. A null validation component was never set, which
+     * {@code listCollections} reports by leaving it out; {@code strict} and {@code error} then apply. {@code storage}
+     * holds {@code capped}, {@code size}, {@code max}, {@code collation}, {@code viewOn} and {@code pipeline}.
      */
-    record ValidationOptions(Document validator, String validationLevel, String validationAction) {
-        public static final ValidationOptions NONE = new ValidationOptions(null, null, null);
+    record CollectionOptions(
+            Document validator, String validationLevel, String validationAction, Document storage) {
+        public static final CollectionOptions NONE = new CollectionOptions(null, null, null);
 
-        public ValidationOptions {
+        public CollectionOptions {
             validator = validator == null ? null : DocumentCopies.copy(validator);
+            storage = storage == null ? new Document() : DocumentCopies.copy(storage);
+        }
+
+        public CollectionOptions(
+                final Document validator, final String validationLevel, final String validationAction) {
+            this(validator, validationLevel, validationAction, null);
+        }
+
+        /** The collection a view reads, or null for a collection. */
+        public String viewOn() {
+            return storage.getString("viewOn");
+        }
+
+        public boolean capped() {
+            return Boolean.TRUE.equals(storage.get("capped"));
+        }
+
+        long cappedLimit(final String field) {
+            return storage.get(field) instanceof Number limit && limit.longValue() > 0 ? limit.longValue() : Long.MAX_VALUE;
         }
 
         boolean enforced() {
@@ -198,23 +219,28 @@ public interface CollectionStore {
         }
 
         /** Checks the validator's syntax and drops an empty one, which the server stores as no validator. */
-        ValidationOptions normalized() {
+        CollectionOptions normalized() {
             if (validator == null) {
                 return this;
             }
             FilterSyntax.requireValidValidator(validator);
-            return validator.isEmpty() ? new ValidationOptions(null, validationLevel, validationAction) : this;
+            return validator.isEmpty()
+                    ? new CollectionOptions(null, validationLevel, validationAction, storage)
+                    : this;
         }
 
-        /** A change to any option makes the defaults explicit, as {@code collMod} does. */
-        ValidationOptions modifiedBy(final ValidationOptions changes) {
-            if (NONE.equals(changes)) {
-                return this;
+        /** A change to any validation option makes the defaults explicit, as {@code collMod} does. */
+        CollectionOptions modifiedBy(final CollectionOptions changes) {
+            final Document changedStorage = new Document(storage);
+            changedStorage.putAll(changes.storage);
+            if (changes.validator == null && changes.validationLevel == null && changes.validationAction == null) {
+                return new CollectionOptions(validator, validationLevel, validationAction, changedStorage);
             }
-            return new ValidationOptions(
+            return new CollectionOptions(
                             changes.validator == null ? validator : changes.validator,
                             firstNonNull(changes.validationLevel, validationLevel, "strict"),
-                            firstNonNull(changes.validationAction, validationAction, "error"))
+                            firstNonNull(changes.validationAction, validationAction, "error"),
+                            changedStorage)
                     .normalized();
         }
 

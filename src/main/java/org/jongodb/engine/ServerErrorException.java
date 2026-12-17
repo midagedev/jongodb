@@ -23,11 +23,11 @@ public class ServerErrorException extends IllegalArgumentException {
         return new ServerErrorException(14, "TypeMismatch", message);
     }
 
-    static ServerErrorException of(final int code, final String codeName, final String message) {
+    public static ServerErrorException of(final int code, final String codeName, final String message) {
         return new ServerErrorException(code, codeName, message);
     }
 
-    static ServerErrorException location(final int code, final String message) {
+    public static ServerErrorException location(final int code, final String message) {
         return new ServerErrorException(code, "Location" + code, message);
     }
 

@@ -2,6 +2,7 @@ package org.jongodb.command;
 
 import java.util.List;
 import java.util.Set;
+import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
 import org.bson.BsonInt32;
@@ -88,16 +89,22 @@ final class AdminCommandSupport {
             indexSizes.append(index.name(), new BsonInt32(0));
         }
         final int count = documents.size();
-        return new BsonDocument()
+        final CommandStore.CollectionOptions options = store.collectionOptions(database, collection);
+        final BsonDocument capped = new BsonDocument("capped", BsonBoolean.valueOf(options != null && options.isCapped()));
+        if (options != null && options.isCapped()) {
+            capped.append("max", options.storage().get("max", new BsonInt32(0)))
+                    .append("maxSize", scaled(options.storage().getNumber("size").longValue(), scale));
+        }
+        final BsonDocument stats = new BsonDocument()
                 .append("ns", new BsonString(database + "." + collection))
                 .append("size", scaled(size, scale))
                 .append("count", new BsonInt32(count))
                 .append("avgObjSize", new BsonInt32(count == 0 ? 0 : (int) (size / count)))
                 // ponytail: no on-disk layout exists, so storageSize mirrors the logical data size and index sizes are 0
                 .append("storageSize", scaled(size, scale))
-                .append("freeStorageSize", new BsonInt32(0))
-                .append("capped", org.bson.BsonBoolean.FALSE)
-                .append("nindexes", new BsonInt32(indexes.size()))
+                .append("freeStorageSize", new BsonInt32(0));
+        stats.putAll(capped);
+        return stats.append("nindexes", new BsonInt32(indexes.size()))
                 .append("totalIndexSize", new BsonInt32(0))
                 .append("totalSize", scaled(size, scale))
                 .append("indexSizes", indexSizes)

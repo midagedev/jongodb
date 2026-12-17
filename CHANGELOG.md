@@ -23,6 +23,10 @@ All notable changes to this project are documented in this file.
 - `$merge` `on`, `let`, `whenMatched` (all modes, including a pipeline with `$$new`), and `whenNotMatched`; `$merge` and `$out` accept a target in another database.
 - Command-level `let` for `aggregate`, `find`, `update`, `delete`, `findAndModify`, and `bulkWrite`, and the `c` constants of an update statement. `count` and `distinct` reject `let`, as MongoDB 7.0 does; the option was ignored before.
 
+- Views: `create` with `viewOn` and `pipeline`, reads through them in every command and in `$lookup`, `$unionWith`, and `$graphLookup`, `collMod`, and `listCollections` with type `view`. Writes and index commands fail with `CommandNotSupportedOnView` (166).
+- Capped collections: `create` with `capped`, `size`, and `max`, `convertToCapped`, `collMod` `cappedSize`/`cappedMax`, and tailable cursors with and without `awaitData`. The oldest documents are dropped when a limit is exceeded.
+- A default `collation` on `create` applies to every command, index, and unique key of the collection that names no other. These options were rejected, so an application that creates such collections at startup failed.
+
 ### Changed
 - `$add`, `$subtract`, and `$multiply` over ints return an int and widen to long only when the result needs it; they always returned a long before. Doubles use binary arithmetic (`0.1 + 0.2` is `0.30000000000000004`), and any decimal operand gives a decimal result.
 - A malformed filter fails before any document is read. `{$bad: 1}`, a top-level `$not`, an empty `$or`, and a missing hinted index were accepted and returned nothing or everything; they are `BadValue` errors now, also on an empty collection. `$where` and `$text`, which matched nothing, are rejected as unsupported.

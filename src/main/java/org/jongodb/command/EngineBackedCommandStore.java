@@ -34,6 +34,7 @@ import org.jongodb.engine.InMemoryEngineStore;
 import org.jongodb.engine.MergeStage;
 import org.jongodb.engine.Namespace;
 import org.jongodb.engine.QueryMatcher;
+import org.jongodb.engine.ServerErrorException;
 import org.jongodb.engine.UnsupportedFeatureException;
 import org.jongodb.engine.UpdateManyResult;
 
@@ -143,7 +144,7 @@ public final class EngineBackedCommandStore implements CommandStore {
             final CollectionStore store = engineStore.existingCollection(Namespace.of(database, collectionName));
             converted.add(new CollectionMetadata(
                     collectionName,
-                    store == null ? ValidationOptions.NONE : toCommandOptions(store.validationOptions())));
+                    store == null ? CollectionOptions.NONE : toCommandOptions(store.options())));
         }
         return List.copyOf(converted);
     }
@@ -168,27 +169,35 @@ public final class EngineBackedCommandStore implements CommandStore {
 
     @Override
     public boolean createCollection(
-            final String database, final String collection, final ValidationOptions validation) {
+            final String database, final String collection, final CollectionOptions validation) {
         return engineStore.createCollection(database, collection, toEngineOptions(validation));
     }
 
     @Override
-    public void modifyValidation(final String database, final String collection, final ValidationOptions changes) {
-        engineStore.collection(database, collection).modifyValidation(toEngineOptions(changes));
+    public CollectionOptions collectionOptions(final String database, final String collection) {
+        final CollectionStore store = engineStore.existingCollection(Namespace.of(database, collection));
+        return store == null ? null : toCommandOptions(store.options());
     }
 
-    private static CollectionStore.ValidationOptions toEngineOptions(final ValidationOptions options) {
-        return new CollectionStore.ValidationOptions(
+    @Override
+    public void modifyOptions(final String database, final String collection, final CollectionOptions changes) {
+        engineStore.collection(database, collection).modifyOptions(toEngineOptions(changes));
+    }
+
+    private static CollectionStore.CollectionOptions toEngineOptions(final CollectionOptions options) {
+        return new CollectionStore.CollectionOptions(
                 options.validator() == null ? null : toDocument(options.validator()),
                 options.validationLevel(),
-                options.validationAction());
+                options.validationAction(),
+                toDocument(options.storage()));
     }
 
-    private static ValidationOptions toCommandOptions(final CollectionStore.ValidationOptions options) {
-        return new ValidationOptions(
+    private static CollectionOptions toCommandOptions(final CollectionStore.CollectionOptions options) {
+        return new CollectionOptions(
                 options.validator() == null ? null : toBsonDocument(options.validator()),
                 options.validationLevel(),
-                options.validationAction());
+                options.validationAction(),
+                toBsonDocument(options.storage()));
     }
 
     @Override
@@ -229,7 +238,18 @@ public final class EngineBackedCommandStore implements CommandStore {
             QueryMatcher.validate(convertedFilter);
             return List.of();
         }
-        final List<Document> foundDocuments = collectionStore.find(convertedFilter, collation);
+        final List<Document> foundDocuments;
+        if (collectionStore.options().viewOn() == null) {
+            foundDocuments = collectionStore.find(convertedFilter, collation);
+        } else {
+            QueryMatcher.validate(convertedFilter);
+            foundDocuments = new ArrayList<>();
+            for (final Document document : scanIfExists(database, collection)) {
+                if (QueryMatcher.matches(document, convertedFilter, collation)) {
+                    foundDocuments.add(document);
+                }
+            }
+        }
 
         final List<BsonDocument> converted = new ArrayList<>(foundDocuments.size());
         for (final Document document : foundDocuments) {
@@ -265,8 +285,20 @@ public final class EngineBackedCommandStore implements CommandStore {
                 : AggregationPipeline.execute(scanIfExists(database, collection), stages, resolver, collation);
         if (writeStagePlan.target() != null) {
             final MergeStage.Target target = writeStagePlan.target();
-            final CollectionStore output = engineStore.collection(
-                    target.database() == null ? database : target.database(), target.collection());
+            final String targetDatabase = target.database() == null ? database : target.database();
+            final CollectionStore output = engineStore.collection(targetDatabase, target.collection());
+            if (output.options().viewOn() != null) {
+                throw ServerErrorException.of(
+                        166,
+                        "CommandNotSupportedOnView",
+                        "Namespace " + targetDatabase + "." + target.collection() + " is a view, not a collection");
+            }
+            if (writeStagePlan.merge() == null && output.options().capped()) {
+                throw ServerErrorException.location(
+                        17152,
+                        "namespace '" + targetDatabase + "." + target.collection()
+                                + "' is capped so it can't be used for $out");
+            }
             if (writeStagePlan.merge() != null) {
                 output.merge(aggregatedDocuments, writeStagePlan.merge(), bypassDocumentValidation);
             } else {
@@ -283,7 +315,17 @@ public final class EngineBackedCommandStore implements CommandStore {
 
     private Iterable<Document> scanIfExists(final String database, final String collection) {
         final CollectionStore existing = engineStore.existingCollection(Namespace.of(database, collection));
-        return existing == null ? List.of() : existing.scanAll();
+        if (existing == null) {
+            return List.of();
+        }
+        final CollectionStore.CollectionOptions options = existing.options();
+        return options.viewOn() == null
+                ? existing.scanAll()
+                : AggregationPipeline.execute(
+                        scanIfExists(database, options.viewOn()),
+                        options.storage().getList("pipeline", Document.class, List.of()),
+                        foreign -> scanIfExists(database, foreign),
+                        CollationSupport.Config.fromDocument((Document) options.storage().get("collation")));
     }
 
     @Override
@@ -723,14 +765,19 @@ public final class EngineBackedCommandStore implements CommandStore {
 
         @Override
         public boolean createCollection(
-                final String database, final String collection, final ValidationOptions validation) {
+                final String database, final String collection, final CollectionOptions validation) {
             return materializeWriteDelegate().createCollection(database, collection, validation);
         }
 
         @Override
-        public void modifyValidation(
-                final String database, final String collection, final ValidationOptions changes) {
-            materializeWriteDelegate().modifyValidation(database, collection, changes);
+        public CollectionOptions collectionOptions(final String database, final String collection) {
+            return activeReadDelegate().collectionOptions(database, collection);
+        }
+
+        @Override
+        public void modifyOptions(
+                final String database, final String collection, final CollectionOptions changes) {
+            materializeWriteDelegate().modifyOptions(database, collection, changes);
         }
 
         @Override

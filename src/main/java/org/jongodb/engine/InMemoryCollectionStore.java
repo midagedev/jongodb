@@ -24,12 +24,16 @@ import org.bson.types.ObjectId;
  * Basic synchronized in-memory collection store.
  */
 public final class InMemoryCollectionStore implements CollectionStore {
+    private static final long UNKNOWN = -1;
+
     private final List<Document> documents = new ArrayList<>();
     private final UniqueIndexes uniqueIndexes = new UniqueIndexes();
     private String fullName;
     private final Map<String, IndexMetadata> indexesByName = new LinkedHashMap<>();
     private final Clock clock;
-    private ValidationOptions validation = ValidationOptions.NONE;
+    private CollectionOptions options = CollectionOptions.NONE;
+    // Kept for capped collections only; UNKNOWN after any change other than an insert.
+    private long storedBytes = UNKNOWN;
     // Only the live store of an engine records changes; snapshots (transaction copies) stay silent.
     private Namespace changeNamespace;
     private ChangeEventLog changeLog;
@@ -46,15 +50,22 @@ public final class InMemoryCollectionStore implements CollectionStore {
                 new IndexMetadata("_id_", idIndexKey, true, false, null, null, null, null, List.of("_id")));
     }
 
-    InMemoryCollectionStore(final Clock clock, final ValidationOptions validation) {
+    InMemoryCollectionStore(final Clock clock, final CollectionOptions options) {
         this(clock);
-        this.validation = validation.normalized();
+        this.options = options.normalized();
+        final Document collation = (Document) options.storage().get("collation");
+        if (collation != null) {
+            indexesByName.put(
+                    "_id_",
+                    new IndexMetadata(
+                            "_id_", new Document("_id", 1), true, false, null, collation, null, null, List.of("_id")));
+        }
     }
 
     private InMemoryCollectionStore(final InMemoryCollectionStore source) {
         this.clock = source.clock;
         this.fullName = source.fullName;
-        this.validation = source.validation;
+        this.options = source.options;
         for (final Document sourceDocument : source.documents) {
             this.documents.add(DocumentCopies.copy(sourceDocument));
         }
@@ -94,7 +105,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
     synchronized CollectionState snapshotState() {
         pruneExpiredDocuments();
-        return new CollectionState(copyDocuments(documents), listIndexes(), validation);
+        return new CollectionState(copyDocuments(documents), listIndexes(), options);
     }
 
     synchronized void replaceState(final CollectionState state) {
@@ -112,7 +123,8 @@ public final class InMemoryCollectionStore implements CollectionStore {
         indexesByName.clear();
         indexesByName.putAll(copiedIndexes);
         uniqueIndexes.invalidate();
-        validation = state.validation();
+        storedBytes = UNKNOWN;
+        options = state.options();
     }
 
     static boolean statesEqual(final CollectionState left, final CollectionState right) {
@@ -121,7 +133,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         }
         return left.documents().equals(right.documents())
                 && left.indexes().equals(right.indexes())
-                && left.validation().equals(right.validation());
+                && left.options().equals(right.options());
     }
 
     static CollectionState mergeTransactionState(
@@ -142,13 +154,13 @@ public final class InMemoryCollectionStore implements CollectionStore {
 
         // Validation options cannot change inside a transaction, so the live ones win; a collection that only the
         // transaction knows keeps its own.
-        final ValidationOptions mergedValidation =
-                currentState == null ? transaction.validation() : current.validation();
-        if (!mergedValidation.equals(transaction.validation())) {
-            requireStillValid(baseline.documents(), transaction.documents(), mergedValidation);
+        final CollectionOptions mergedOptions =
+                currentState == null ? transaction.options() : current.options();
+        if (!mergedOptions.equals(transaction.options())) {
+            requireStillValid(baseline.documents(), transaction.documents(), mergedOptions);
         }
 
-        return new CollectionState(mergedDocuments, mergedIndexes, mergedValidation);
+        return new CollectionState(mergedDocuments, mergedIndexes, mergedOptions);
     }
 
     /**
@@ -156,12 +168,12 @@ public final class InMemoryCollectionStore implements CollectionStore {
      * makes the transaction retry; here that is only needed if a written document no longer passes.
      */
     private static void requireStillValid(
-            final List<Document> baseline, final List<Document> transaction, final ValidationOptions validation) {
-        if (!validation.enforced()) {
+            final List<Document> baseline, final List<Document> transaction, final CollectionOptions options) {
+        if (!options.enforced()) {
             return;
         }
         for (final Document written : diffDocuments(transaction, baseline)) {
-            if (!CollectionValidator.accepts(validation.validator(), written)) {
+            if (!CollectionValidator.accepts(options.validator(), written)) {
                 throw new WriteConflictException("commit transaction write conflict: the collection validator changed and"
                         + " rejects _id=" + written.get("_id"));
             }
@@ -207,6 +219,31 @@ public final class InMemoryCollectionStore implements CollectionStore {
         }
         documents.addAll(additions);
         additions.forEach(this::recordInsert);
+        if (options.capped()) {
+            if (storedBytes != UNKNOWN) {
+                additions.forEach(document -> storedBytes += EngineStateFiles.bsonSize(document));
+            }
+            evictBeyondCap();
+        }
+    }
+
+    /** Drops the oldest documents of a capped collection; the newest stays even if it alone is too large. */
+    private void evictBeyondCap() {
+        if (!options.capped()) {
+            return;
+        }
+        if (storedBytes == UNKNOWN) {
+            storedBytes = documents.stream().mapToLong(EngineStateFiles::bsonSize).sum();
+        }
+        final long maxBytes = options.cappedLimit("size");
+        final long maxCount = options.cappedLimit("max");
+        int evicted = 0;
+        while (documents.size() - evicted > 1 && (storedBytes > maxBytes || documents.size() - evicted > maxCount)) {
+            final Document oldest = documents.get(evicted++);
+            uniqueIndexes.removed(oldest, indexesByName.values());
+            storedBytes -= EngineStateFiles.bsonSize(oldest);
+        }
+        documents.subList(0, evicted).clear();
     }
 
     @Override
@@ -221,38 +258,41 @@ public final class InMemoryCollectionStore implements CollectionStore {
         this.documents.clear();
         this.documents.addAll(copiedDocuments);
         uniqueIndexes.invalidate();
+        storedBytes = UNKNOWN;
         copiedDocuments.forEach(this::recordInsert);
     }
 
     @Override
-    public synchronized ValidationOptions validationOptions() {
-        return validation;
+    public synchronized CollectionOptions options() {
+        return options;
     }
 
     @Override
-    public synchronized void modifyValidation(final ValidationOptions changes) {
-        validation = validation.modifiedBy(changes);
+    public synchronized void modifyOptions(final CollectionOptions changes) {
+        options = options.modifiedBy(changes);
+        storedBytes = UNKNOWN;
+        evictBeyondCap();
     }
 
     private void requireValid(final List<Document> inserted) {
         for (final Document document : inserted) {
             if (rejectsWrite(null, document)) {
-                throw CollectionValidator.failure(validation.validator(), document);
+                throw CollectionValidator.failure(options.validator(), document);
             }
         }
     }
 
     /** {@code before} is null for an insert. A write that changes nothing is never rejected. */
     private boolean rejectsWrite(final Document before, final Document after) {
-        if (!validation.enforced() || after.equals(before)) {
+        if (!options.enforced() || after.equals(before)) {
             return false;
         }
-        if (CollectionValidator.accepts(validation.validator(), after)) {
+        if (CollectionValidator.accepts(options.validator(), after)) {
             return false;
         }
         return before == null
-                || !validation.moderate()
-                || CollectionValidator.accepts(validation.validator(), before);
+                || !options.moderate()
+                || CollectionValidator.accepts(options.validator(), before);
     }
 
     private static List<Document> copyForInsert(final List<Document> documents) {
@@ -333,11 +373,17 @@ public final class InMemoryCollectionStore implements CollectionStore {
                             uniqueFieldPaths));
         }
 
+        if (options.capped()
+                && candidateIndexes.values().stream().anyMatch(index -> index.expireAfterSeconds() != null)) {
+            throw ServerErrorException.of(
+                    67, "CannotCreateIndex", "Cannot create a TTL index on a capped collection");
+        }
         UniqueIndexes.requireUnique(fullName, documents, candidateIndexes.values());
 
         indexesByName.clear();
         indexesByName.putAll(candidateIndexes);
         uniqueIndexes.invalidate();
+        storedBytes = UNKNOWN;
         return new CreateIndexesResult(numIndexesBefore, indexesByName.size());
     }
 
@@ -367,6 +413,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
             }
         }
         uniqueIndexes.invalidate();
+        storedBytes = UNKNOWN;
     }
 
     @Override
@@ -538,11 +585,12 @@ public final class InMemoryCollectionStore implements CollectionStore {
             final boolean replacement,
             final boolean bypassDocumentValidation) {
         if (!bypassDocumentValidation && rejectsWrite(stored, updated)) {
-            throw CollectionValidator.failure(validation.validator(), updated);
+            throw CollectionValidator.failure(options.validator(), updated);
         }
         uniqueIndexes.requireInsertable(fullName, updated, stored, documents, indexesByName.values());
         final Document before = changeLog == null ? null : DocumentCopies.copy(stored);
         uniqueIndexes.removed(stored, indexesByName.values());
+        storedBytes = UNKNOWN;
         stored.clear();
         stored.putAll(updated);
         uniqueIndexes.added(stored, indexesByName.values());
@@ -783,6 +831,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
         final Set<Document> remaining = Collections.newSetFromMap(new IdentityHashMap<>());
         remaining.addAll(removed);
         documents.removeIf(remaining::contains);
+        storedBytes = UNKNOWN;
         for (final Document document : removed) {
             uniqueIndexes.removed(document, indexesByName.values());
             recordDelete(document);
@@ -991,7 +1040,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
     }
 
     private static CollectionState emptyState() {
-        return new CollectionState(List.of(), List.of(), ValidationOptions.NONE);
+        return new CollectionState(List.of(), List.of(), CollectionOptions.NONE);
     }
 
     private static List<Document> copyDocuments(final List<Document> source) {
@@ -1229,7 +1278,7 @@ public final class InMemoryCollectionStore implements CollectionStore {
     record CollectionState(
             List<Document> documents,
             List<CollectionStore.IndexDefinition> indexes,
-            CollectionStore.ValidationOptions validation) {
+            CollectionStore.CollectionOptions options) {
         CollectionState {
             documents = documents == null ? List.of() : copyDocuments(documents);
             indexes = indexes == null ? List.of() : List.copyOf(indexes);

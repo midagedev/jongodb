@@ -33,12 +33,21 @@ public interface CommandStore {
 
     /** Creates an empty collection; returns false when it already exists. */
     default boolean createCollection(
-            final String database, final String collection, final ValidationOptions validation) {
+            final String database, final String collection, final CollectionOptions validation) {
         return false;
     }
 
     /** Applies the non-null options to an existing collection; an empty validator removes the validator. */
-    default void modifyValidation(final String database, final String collection, final ValidationOptions changes) {}
+    /** The options of a collection or view, or null when it does not exist. */
+    default CollectionOptions collectionOptions(final String database, final String collection) {
+        return listCollections(database).stream()
+                .filter(metadata -> metadata.name().equals(collection))
+                .map(CollectionMetadata::options)
+                .findFirst()
+                .orElse(null);
+    }
+
+    default void modifyOptions(final String database, final String collection, final CollectionOptions changes) {}
 
     default void dropIndexes(final String database, final String collection, final List<String> names) {}
 
@@ -348,15 +357,27 @@ public interface CommandStore {
         }
     }
 
-    record CollectionMetadata(String name, ValidationOptions validation) {
+    record CollectionMetadata(String name, CollectionOptions options) {
         public CollectionMetadata(final String name) {
-            this(name, ValidationOptions.NONE);
+            this(name, CollectionOptions.NONE);
         }
     }
 
-    /** A null component was not given by the client. */
-    record ValidationOptions(BsonDocument validator, String validationLevel, String validationAction) {
-        public static final ValidationOptions NONE = new ValidationOptions(null, null, null);
+    /**
+     * A null validation component was not given by the client. {@code storage} holds {@code capped}, {@code size},
+     * {@code max}, {@code collation}, {@code viewOn} and {@code pipeline}.
+     */
+    record CollectionOptions(
+            BsonDocument validator, String validationLevel, String validationAction, BsonDocument storage) {
+        public static final CollectionOptions NONE = new CollectionOptions(null, null, null, new BsonDocument());
+
+        boolean isView() {
+            return storage.containsKey("viewOn");
+        }
+
+        boolean isCapped() {
+            return storage.containsKey("capped");
+        }
     }
 
     record DropCollectionResult(boolean dropped, int nIndexesWas) {}

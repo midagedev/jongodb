@@ -89,6 +89,7 @@ public final class CommandDispatcher {
         configuredHandlers.put("hostinfo", serverInfo.hostInfo());
         configuredHandlers.put("connectionstatus", serverInfo.connectionStatus());
         configuredHandlers.put("replsetgetstatus", serverInfo.replSetGetStatus());
+        configuredHandlers.put("converttocapped", CollModCommandHandler.convertToCapped(routedStore));
         configuredHandlers.put("killop", ServerInfoCommandHandlers.killOp());
         configuredHandlers.put("endsessions", SessionCommandHandlers.endSessions(sessionPool));
         configuredHandlers.put("killsessions", SessionCommandHandlers.killSessions(sessionPool));
@@ -190,9 +191,14 @@ public final class CommandDispatcher {
     }
 
     private BsonDocument dispatchWithStore(
-            final CommandStore selectedStore, final CommandHandler handler, final BsonDocument command) {
-        final BsonValue let = command.get("let");
-        final String commandName = command.getFirstKey().toLowerCase(Locale.ROOT);
+            final CommandStore selectedStore, final CommandHandler handler, final BsonDocument request) {
+        final BsonValue let = request.get("let");
+        final String commandName = request.getFirstKey().toLowerCase(Locale.ROOT);
+        final CollectionRules.Result rules = CollectionRules.apply(selectedStore, commandName, request);
+        if (rules.error() != null) {
+            return rules.error();
+        }
+        final BsonDocument command = rules.command();
         dispatchStore.set(selectedStore);
         try {
             if (let == null || !COMMANDS_WITH_LET.contains(commandName)) {
@@ -242,14 +248,19 @@ public final class CommandDispatcher {
 
         @Override
         public boolean createCollection(
-                final String database, final String collection, final ValidationOptions validation) {
+                final String database, final String collection, final CollectionOptions validation) {
             return delegate().createCollection(database, collection, validation);
         }
 
         @Override
-        public void modifyValidation(
-                final String database, final String collection, final ValidationOptions changes) {
-            delegate().modifyValidation(database, collection, changes);
+        public CollectionOptions collectionOptions(final String database, final String collection) {
+            return delegate().collectionOptions(database, collection);
+        }
+
+        @Override
+        public void modifyOptions(
+                final String database, final String collection, final CollectionOptions changes) {
+            delegate().modifyOptions(database, collection, changes);
         }
 
         @Override

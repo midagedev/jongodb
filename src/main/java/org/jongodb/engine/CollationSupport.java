@@ -50,6 +50,24 @@ public final class CollationSupport {
         return described;
     }
 
+    /** The reverse of {@link #describe}: only what differs from the server's defaults. */
+    static Document withoutDefaults(final Document collation) {
+        final BsonDocument defaults = describe(new BsonDocument());
+        final Document given = new Document("locale", collation.get("locale"));
+        collation.forEach((option, value) -> {
+            final BsonValue standard = defaults.get(option);
+            final boolean same = "version".equals(option)
+                    || standard != null && standard.isString() && standard.asString().getValue().equals(value)
+                    || standard != null && standard.isBoolean() && Boolean.valueOf(standard.asBoolean().getValue()).equals(value)
+                    || standard != null && standard.isInt32() && value instanceof Number number
+                            && number.intValue() == standard.asInt32().getValue();
+            if (!same) {
+                given.append(option, value);
+            }
+        });
+        return given;
+    }
+
     public static boolean isSupportedOption(final String optionName) {
         return SUPPORTED_OPTIONS.contains(optionName);
     }

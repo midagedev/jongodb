@@ -59,9 +59,12 @@ public final class EngineStateFiles {
                 }
                 final Path dbDir = Files.createDirectories(staging.resolve(entry.getKey().database()));
                 final String collection = entry.getKey().collection();
-                try (OutputStream out = Files.newOutputStream(dbDir.resolve(collection + ".bson"))) {
-                    for (final Document document : entry.getValue().documents()) {
-                        out.write(encode(document));
+                // Like mongodump, a view is written as its definition only.
+                if (entry.getValue().options().viewOn() == null) {
+                    try (OutputStream out = Files.newOutputStream(dbDir.resolve(collection + ".bson"))) {
+                        for (final Document document : entry.getValue().documents()) {
+                            out.write(encode(document));
+                        }
                     }
                 }
                 Files.writeString(
@@ -106,15 +109,21 @@ public final class EngineStateFiles {
                         final String name = file.getFileName().toString();
                         final String collection = name.endsWith(".bson")
                                 ? name.substring(0, name.length() - ".bson".length())
-                                : name.endsWith(".bson.gz") ? name.substring(0, name.length() - ".bson.gz".length()) : null;
+                                : name.endsWith(".bson.gz")
+                                        ? name.substring(0, name.length() - ".bson.gz".length())
+                                        : viewName(name);
                         if (collection == null || collection.startsWith("system.") || name.startsWith(".")) {
                             continue;
                         }
                         final Document metadata = readMetadata(dbDir, collection);
+                        final boolean definition = name.contains(".metadata.json");
+                        if (definition && !"view".equals(metadata.get("type"))) {
+                            continue;
+                        }
                         states.put(
                                 Namespace.of(database, collection),
                                 new InMemoryCollectionStore.CollectionState(
-                                        readDocuments(file),
+                                        definition ? List.of() : readDocuments(file),
                                         readIndexes(metadata),
                                         readValidation(database + "." + collection, metadata)));
                     }
@@ -124,6 +133,12 @@ public final class EngineStateFiles {
             throw new UncheckedIOException("failed to read engine state from " + root, exception);
         }
         return states;
+    }
+
+    /** A view has a metadata file but no data file. */
+    private static String viewName(final String fileName) {
+        final int suffix = fileName.indexOf(".metadata.json");
+        return suffix < 0 ? null : fileName.substring(0, suffix);
     }
 
     private static List<Document> readDocuments(final Path file) throws IOException {
@@ -164,15 +179,16 @@ public final class EngineStateFiles {
         }
     }
 
-    private static CollectionStore.ValidationOptions readValidation(final String namespace, final Document metadata) {
+    private static CollectionStore.CollectionOptions readValidation(final String namespace, final Document metadata) {
         if (!(metadata.get("options") instanceof Document options)) {
-            return CollectionStore.ValidationOptions.NONE;
+            return CollectionStore.CollectionOptions.NONE;
         }
         try {
-            return new CollectionStore.ValidationOptions(
+            return new CollectionStore.CollectionOptions(
                             options.get("validator", Document.class),
                             options.getString("validationLevel"),
-                            options.getString("validationAction"))
+                            options.getString("validationAction"),
+                            readStorage(options))
                     .normalized();
         } catch (final IllegalArgumentException exception) {
             throw new IllegalArgumentException(
@@ -180,9 +196,26 @@ public final class EngineStateFiles {
         }
     }
 
+    private static Document readStorage(final Document options) {
+        final Document storage = new Document();
+        for (final String field : List.of("capped", "size", "max", "viewOn", "pipeline", "collation")) {
+            if (options.containsKey(field) && !Boolean.FALSE.equals(options.get(field))) {
+                storage.append(field, options.get(field));
+            }
+        }
+        if (storage.get("collation") instanceof Document collation) {
+            storage.append("collation", CollationSupport.withoutDefaults(collation));
+        }
+        return storage;
+    }
+
     private static List<CollectionStore.IndexDefinition> readIndexes(final Document metadata) {
         final List<CollectionStore.IndexDefinition> indexes = new ArrayList<>();
-        indexes.add(new CollectionStore.IndexDefinition(ID_INDEX, new Document("_id", 1), true, false, null, null, null));
+        final Document collation = metadata.get("options") instanceof Document options
+                ? (Document) readStorage(options).get("collation")
+                : null;
+        indexes.add(new CollectionStore.IndexDefinition(
+                ID_INDEX, new Document("_id", 1), true, false, null, collation, null));
         final Object rawIndexes = metadata.get("indexes");
         if (!(rawIndexes instanceof List<?> list)) {
             return indexes;
@@ -237,17 +270,24 @@ public final class EngineStateFiles {
             specs.add(spec);
         }
         final Document metadata = new Document("indexes", specs).append("collectionName", collection);
-        final Document options = new Document();
-        if (state.validation().validator() != null) {
-            options.append("validator", state.validation().validator());
+        final Document options = new Document(state.options().storage());
+        if (state.options().validator() != null) {
+            options.append("validator", state.options().validator());
         }
-        if (state.validation().validationLevel() != null) {
-            options.append("validationLevel", state.validation().validationLevel());
+        if (state.options().validationLevel() != null) {
+            options.append("validationLevel", state.options().validationLevel());
         }
-        if (state.validation().validationAction() != null) {
-            options.append("validationAction", state.validation().validationAction());
+        if (state.options().validationAction() != null) {
+            options.append("validationAction", state.options().validationAction());
+        }
+        if (state.options().viewOn() != null) {
+            metadata.append("type", "view").append("indexes", List.of());
         }
         return options.isEmpty() ? metadata : metadata.append("options", options);
+    }
+
+    static int bsonSize(final Document document) {
+        return encode(document).length;
     }
 
     private static byte[] encode(final Document document) {

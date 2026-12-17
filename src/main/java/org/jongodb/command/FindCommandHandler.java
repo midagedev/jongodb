@@ -12,6 +12,8 @@ import org.bson.BsonString;
 import org.bson.BsonValue;
 import org.jongodb.engine.CollationSupport;
 import org.jongodb.engine.Projection;
+import org.jongodb.engine.QueryMatcher;
+import org.jongodb.engine.ServerErrorException;
 
 public final class FindCommandHandler implements CommandHandler {
     private static final Set<String> FIELDS = Set.of(
@@ -126,8 +128,17 @@ public final class FindCommandHandler implements CommandHandler {
             }
         }
 
+        final boolean tailable = flag(command, "tailable");
+        final BsonDocument tailableError = tailableError(database, collection, command, sort);
+        if (tailableError != null) {
+            return tailableError;
+        }
+
         final List<BsonDocument> projectedDocuments;
+        final CappedTail tail;
         try {
+            QueryMatcher.validate(EngineBackedCommandStore.toDocument(filter));
+            tail = tailable ? new CappedTail(database, collection, filter, collation, projection, command) : null;
             final DocumentOrder order = sort.containsKey("$natural") ? null : DocumentOrder.ofSort(sort, collation);
             final IndexHint hint = order == null
                     ? IndexHint.resolve(store, database, collection, new BsonDocument("hint", sort))
@@ -137,7 +148,7 @@ public final class FindCommandHandler implements CommandHandler {
                     ? filter
                     : new BsonDocument("$and", new BsonArray(List.of(filter)));
             final List<BsonDocument> scanned = hint.scanOrder(
-                    store.find(database, collection, scan, collation), command.get("min"), command.get("max"), collation);
+                    tail != null ? tail.first() : store.find(database, collection, scan, collation), command.get("min"), command.get("max"), collation);
             final List<BsonDocument> ordered = order == null ? scanned : order.sort(scanned);
             projectedDocuments = applyProjection(skipAndLimit(ordered, skip, limit), projection, filter);
         } catch (final Projection.Failure failure) {
@@ -159,8 +170,10 @@ public final class FindCommandHandler implements CommandHandler {
             batchSize = parsedBatchSize.intValue();
         }
 
-        final CursorRegistry.FindRegistration registration =
-                cursorRegistry.openCursor(database + "." + collection, projectedDocuments, batchSize);
+        final String namespace = database + "." + collection;
+        final CursorRegistry.FindRegistration registration = tail == null || tail.lastId == null
+                ? cursorRegistry.openCursor(namespace, projectedDocuments, batchSize)
+                : cursorRegistry.openTailable(namespace, projectedDocuments, batchSize, tail);
         final BsonArray firstBatch = new BsonArray();
         for (final BsonDocument foundDocument : registration.firstBatch()) {
             firstBatch.add(foundDocument);
@@ -174,6 +187,98 @@ public final class FindCommandHandler implements CommandHandler {
         return new BsonDocument()
                 .append("cursor", cursor)
                 .append("ok", new BsonDouble(1.0));
+    }
+
+    private static boolean flag(final BsonDocument command, final String option) {
+        return command.isBoolean(option) && command.getBoolean(option).getValue();
+    }
+
+    private BsonDocument tailableError(
+            final String database, final String collection, final BsonDocument command, final BsonDocument sort) {
+        if (!flag(command, "tailable")) {
+            return flag(command, "awaitData")
+                    ? CommandErrors.failedToParse("Cannot set 'awaitData' without also setting 'tailable'")
+                    : null;
+        }
+        if (flag(command, "singleBatch")) {
+            return CommandErrors.badValue("cannot use tailable option with the 'singleBatch' option");
+        }
+        if (!sort.isEmpty() && !(sort.isNumber("$natural") && sort.getNumber("$natural").intValue() == 1)) {
+            return CommandErrors.badValue("cannot use tailable option with a sort other than {$natural: 1}");
+        }
+        final CommandStore.CollectionOptions options = store.collectionOptions(database, collection);
+        return options != null && !options.isCapped()
+                ? CommandErrors.badValue("error processing query: ns=" + database + "." + collection
+                        + " tailable cursor requested on non capped collection")
+                : null;
+    }
+
+    /** Continues after the newest document seen so far; capped collections only append and drop their oldest. */
+    private final class CappedTail implements CursorRegistry.Tail {
+        private final String database;
+        private final String collection;
+        private final BsonDocument filter;
+        private final CollationSupport.Config collation;
+        private final Projection.Parsed projection;
+        private final boolean awaitsData;
+        private BsonValue lastId;
+
+        private CappedTail(
+                final String database,
+                final String collection,
+                final BsonDocument filter,
+                final CollationSupport.Config collation,
+                final Projection.Parsed projection,
+                final BsonDocument command) {
+            this.database = database;
+            this.collection = collection;
+            this.filter = filter.clone();
+            this.collation = collation;
+            this.projection = projection;
+            this.awaitsData = flag(command, "awaitData");
+        }
+
+        /** The documents there are now. One read serves both them and the position, so no insert falls in between. */
+        private List<BsonDocument> first() {
+            return matching(store.find(database, collection, new BsonDocument()));
+        }
+
+        @Override
+        public boolean awaitsData() {
+            return awaitsData;
+        }
+
+        @Override
+        public List<BsonDocument> next() {
+            if (store.collectionOptions(database, collection) == null) {
+                throw ServerErrorException.of(175, "QueryPlanKilled", "collection dropped");
+            }
+            final List<BsonDocument> stored = store.find(database, collection, new BsonDocument());
+            int position = stored.size() - 1;
+            while (position >= 0 && !stored.get(position).get("_id").equals(lastId)) {
+                position--;
+            }
+            if (position < 0) {
+                throw ServerErrorException.of(
+                        136,
+                        "CappedPositionLost",
+                        "Executor error during getMore :: caused by :: CollectionScan died due to failure to restore"
+                                + " tailable cursor position.");
+            }
+            return applyProjection(matching(stored.subList(position + 1, stored.size())), projection, filter);
+        }
+
+        private List<BsonDocument> matching(final List<BsonDocument> read) {
+            final List<BsonDocument> matching = new ArrayList<>();
+            for (final BsonDocument added : read) {
+                lastId = added.get("_id");
+                if (QueryMatcher.matches(
+                        EngineBackedCommandStore.toDocument(added), EngineBackedCommandStore.toDocument(filter), collation)) {
+                    matching.add(added);
+                }
+            }
+            return matching;
+        }
     }
 
     private static String readDatabase(final BsonDocument command) {
