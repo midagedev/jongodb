@@ -24,12 +24,14 @@ import org.bson.codecs.configuration.CodecRegistry;
 import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
 import org.jongodb.engine.AggregationPipeline;
-import org.jongodb.engine.CollectionStore;
 import org.jongodb.engine.CollationSupport;
+import org.jongodb.engine.CollectionStore;
+import org.jongodb.engine.CommandVariables;
 import org.jongodb.engine.DeleteManyResult;
 import org.jongodb.engine.EngineStore;
 import org.jongodb.engine.InMemoryCollectionStore;
 import org.jongodb.engine.InMemoryEngineStore;
+import org.jongodb.engine.MergeStage;
 import org.jongodb.engine.Namespace;
 import org.jongodb.engine.QueryMatcher;
 import org.jongodb.engine.UnsupportedFeatureException;
@@ -256,18 +258,19 @@ public final class EngineBackedCommandStore implements CommandStore {
         }
         final TerminalWriteStagePlan writeStagePlan = resolveTerminalWriteStagePlan(List.copyOf(convertedPipeline));
 
-        final Iterable<Document> sourceDocuments = scanIfExists(database, collection);
-        final List<Document> aggregatedDocuments = AggregationPipeline.execute(
-                sourceDocuments,
-                writeStagePlan.pipelineWithoutTerminalWrite(),
-                foreignCollectionName -> scanIfExists(database, foreignCollectionName),
-                collation);
-        if (writeStagePlan.outputCollection() != null) {
-            final CollectionStore outputCollection = engineStore.collection(database, writeStagePlan.outputCollection());
-            if (writeStagePlan.mode() == TerminalWriteMode.MERGE) {
-                outputCollection.mergeById(aggregatedDocuments, bypassDocumentValidation);
+        final List<Document> stages = writeStagePlan.pipelineWithoutTerminalWrite();
+        final AggregationPipeline.CollectionResolver resolver = foreign -> scanIfExists(database, foreign);
+        final List<Document> aggregatedDocuments = AggregateCommandHandler.COLLECTIONLESS.equals(collection)
+                ? AggregationPipeline.executeWithoutCollection(stages, resolver, collation)
+                : AggregationPipeline.execute(scanIfExists(database, collection), stages, resolver, collation);
+        if (writeStagePlan.target() != null) {
+            final MergeStage.Target target = writeStagePlan.target();
+            final CollectionStore output = engineStore.collection(
+                    target.database() == null ? database : target.database(), target.collection());
+            if (writeStagePlan.merge() != null) {
+                output.merge(aggregatedDocuments, writeStagePlan.merge(), bypassDocumentValidation);
             } else {
-                outputCollection.replaceAll(aggregatedDocuments, bypassDocumentValidation);
+                output.replaceAll(aggregatedDocuments, bypassDocumentValidation);
             }
             return List.of();
         }
@@ -392,8 +395,10 @@ public final class EngineBackedCommandStore implements CommandStore {
                 for (final BsonValue stageValue : updateRequest.updatePipeline()) {
                     pipeline.add(toDocument(stageValue.asDocument()));
                 }
-                result = collectionStore.updatePipeline(
-                        query, List.copyOf(pipeline), updateRequest.multi(), updateRequest.upsert(), options);
+                final Document constants =
+                        updateRequest.constants() == null ? new Document() : toDocument(updateRequest.constants());
+                result = CommandVariables.withConstants(constants, () -> collectionStore.updatePipeline(
+                        query, List.copyOf(pipeline), updateRequest.multi(), updateRequest.upsert(), options));
             } else {
                 final Document update = toDocument(Objects.requireNonNull(updateRequest.update(), "update"));
                 result = collectionStore.update(
@@ -613,8 +618,8 @@ public final class EngineBackedCommandStore implements CommandStore {
     }
 
     private static TerminalWriteStagePlan resolveTerminalWriteStagePlan(final List<Document> pipeline) {
-        String outputCollection = null;
-        TerminalWriteMode mode = TerminalWriteMode.NONE;
+        MergeStage.Target target = null;
+        MergeStage merge = null;
         List<Document> pipelineWithoutTerminalWrite = pipeline;
         for (int index = 0; index < pipeline.size(); index++) {
             final Document stage = pipeline.get(index);
@@ -633,60 +638,15 @@ public final class EngineBackedCommandStore implements CommandStore {
                                 ? "$out stage must be the final pipeline stage"
                                 : "$merge stage must be the final pipeline stage");
             }
-            if (outputCollection != null) {
-                throw new UnsupportedFeatureException(
-                        hasOut ? "aggregation.stage.$out.multiple" : "aggregation.stage.$merge.multiple",
-                        hasOut
-                                ? "multiple $out stages are not supported"
-                                : "multiple $merge stages are not supported");
-            }
             if (hasOut) {
-                final Object outDefinition = stage.get("$out");
-                if (!(outDefinition instanceof String outCollectionName) || outCollectionName.isBlank()) {
-                    throw new UnsupportedFeatureException(
-                            "aggregation.stage.$out.form",
-                            "$out stage currently supports string collection targets only");
-                }
-                outputCollection = outCollectionName.trim();
-                mode = TerminalWriteMode.OUT;
+                target = MergeStage.Target.parse(stage.get("$out"), "$out");
             } else {
-                outputCollection = parseMergeTargetCollection(stage.get("$merge"));
-                mode = TerminalWriteMode.MERGE;
+                merge = MergeStage.parse(stage.get("$merge"));
+                target = merge.target();
             }
             pipelineWithoutTerminalWrite = List.copyOf(pipeline.subList(0, index));
         }
-        return new TerminalWriteStagePlan(pipelineWithoutTerminalWrite, outputCollection, mode);
-    }
-
-    private static String parseMergeTargetCollection(final Object mergeDefinition) {
-        if (mergeDefinition instanceof String collectionName && !collectionName.isBlank()) {
-            return collectionName.trim();
-        }
-        if (!(mergeDefinition instanceof Document mergeDocument)) {
-            throw new UnsupportedFeatureException(
-                    "aggregation.stage.$merge.form",
-                    "$merge stage currently supports string targets or {into: <collection>} form only");
-        }
-
-        final Object intoDefinition = mergeDocument.get("into");
-        if (intoDefinition instanceof String collectionName && !collectionName.isBlank()) {
-            return collectionName.trim();
-        }
-        if (intoDefinition instanceof Document intoDocument) {
-            final Object db = intoDocument.get("db");
-            if (db instanceof String dbName && !dbName.isBlank()) {
-                throw new UnsupportedFeatureException(
-                        "aggregation.stage.$merge.into.db",
-                        "$merge into.db targets are not supported");
-            }
-            final Object coll = intoDocument.get("coll");
-            if (coll instanceof String collectionName && !collectionName.isBlank()) {
-                return collectionName.trim();
-            }
-        }
-        throw new UnsupportedFeatureException(
-                "aggregation.stage.$merge.form",
-                "$merge stage currently supports string targets or {into: <collection>} form only");
+        return new TerminalWriteStagePlan(pipelineWithoutTerminalWrite, target, merge);
     }
 
     private static boolean containsTerminalWriteStage(final List<BsonDocument> pipeline) {
@@ -880,15 +840,7 @@ public final class EngineBackedCommandStore implements CommandStore {
         }
     }
 
+    /** {@code target} is set for {@code $out} and {@code $merge}, {@code merge} for {@code $merge} only. */
     private record TerminalWriteStagePlan(
-            List<Document> pipelineWithoutTerminalWrite,
-            String outputCollection,
-            TerminalWriteMode mode) {}
-
-    private enum TerminalWriteMode {
-        NONE,
-        OUT,
-        MERGE
-    }
-
+            List<Document> pipelineWithoutTerminalWrite, MergeStage.Target target, MergeStage merge) {}
 }

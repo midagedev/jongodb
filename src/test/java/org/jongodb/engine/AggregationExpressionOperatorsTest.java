@@ -136,7 +136,8 @@ class AggregationExpressionOperatorsTest {
     void inAndIndexOfArray() {
         assertEquals(true, eval("{$in: [2, '$nums']}"));
         assertEquals(false, eval("{$in: ['q', '$tags']}"));
-        assertEquals(true, eval("{$in: ['$absent', [null]]}"));
+        assertEquals(false, eval("{$in: ['$absent', [null]]}"));
+        assertEquals(true, eval("{$in: ['$nil', [null]]}"));
         assertThrows(IllegalArgumentException.class, () -> eval("{$in: [1, '$absent']}"));
         assertEquals(2, eval("{$indexOfArray: ['$tags', 'c']}"));
         assertEquals(-1, eval("{$indexOfArray: ['$tags', 'a', 1]}"));

@@ -4,8 +4,11 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.bson.BsonDocument;
+import org.bson.BsonValue;
+import org.jongodb.engine.CommandVariables;
 import org.jongodb.engine.CollationSupport;
 import org.jongodb.engine.WriteConflictException;
 import org.jongodb.txn.SessionTransactionPool;
@@ -17,6 +20,9 @@ public final class CommandDispatcher {
     private final Map<String, CommandHandler> handlers;
     private final CommandStore globalStore;
     private final SessionTransactionPool sessionPool;
+    private static final Set<String> COMMANDS_WITH_LET =
+            Set.of("aggregate", "find", "update", "delete", "findandmodify", "bulkwrite");
+
     private final TransactionCommandValidator transactionValidator;
     private final TopologyProfile topologyProfile;
     private final ThreadLocal<CommandStore> dispatchStore = new ThreadLocal<>();
@@ -185,9 +191,23 @@ public final class CommandDispatcher {
 
     private BsonDocument dispatchWithStore(
             final CommandStore selectedStore, final CommandHandler handler, final BsonDocument command) {
+        final BsonValue let = command.get("let");
+        final String commandName = command.getFirstKey().toLowerCase(Locale.ROOT);
         dispatchStore.set(selectedStore);
         try {
-            return handler.handle(command);
+            if (let == null || !COMMANDS_WITH_LET.contains(commandName)) {
+                return handler.handle(command);
+            }
+            if (!let.isDocument()) {
+                return CommandErrors.typeMismatch("let must be a document");
+            }
+            return CommandVariables.withLet(
+                    EngineBackedCommandStore.toDocument(let.asDocument()), () -> handler.handle(command));
+        } catch (final IllegalArgumentException exception) {
+            if (let == null) {
+                throw exception;
+            }
+            return CommandExceptionMapper.fromIllegalArgument(exception);
         } finally {
             dispatchStore.remove();
         }

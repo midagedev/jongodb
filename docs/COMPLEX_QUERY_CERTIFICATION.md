@@ -75,15 +75,7 @@ The above metadata is published in artifact JSON under:
 
 ### `$graphLookup` Certification Subset
 
-Supported option set in current engine subset:
-- `from`
-- `startWith`
-- `connectFromField`
-- `connectToField`
-- `as`
-- `maxDepth` (optional non-negative integer)
-
-Out-of-subset options (for example `depthField`, `restrictSearchWithMatch`) are rejected as `NotImplemented` by design.
+The certified pattern uses `from`, `startWith`, `connectFromField`, `connectToField`, and `as`. `maxDepth`, `depthField`, and `restrictSearchWithMatch` are implemented and covered by unit tests, not by the pattern pack.
 
 ## Runner
 

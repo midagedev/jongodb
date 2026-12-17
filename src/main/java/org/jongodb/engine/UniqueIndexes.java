@@ -277,16 +277,33 @@ final class UniqueIndexes {
         }
     }
 
+    /** The error for {@code $merge} with {@code whenMatched: "fail"}, which inserts and finds the key taken. */
+    static DuplicateKeyException duplicate(final String collection, final List<String> paths, final Document stored) {
+        final Document key = new Document();
+        final Document keyValue = new Document();
+        for (final String path : paths) {
+            key.append(path, 1);
+            keyValue.append(path, IndexKeyPaths.values(stored, path).get(0));
+        }
+        final String index = paths.equals(List.of("_id")) ? "_id_" : String.join("_1_", paths) + "_1";
+        return duplicate(collection, index, key, keyValue);
+    }
+
     private static DuplicateKeyException duplicate(
             final String collection, final IndexMetadata index, final UniqueValueKey key) {
         final Document keyValue = new Document();
         for (int i = 0; i < index.uniqueFieldPaths().size(); i++) {
             keyValue.append(index.uniqueFieldPaths().get(i), key.values[i]);
         }
+        return duplicate(collection, index.name(), index.key(), keyValue);
+    }
+
+    private static DuplicateKeyException duplicate(
+            final String collection, final String index, final Document key, final Document keyValue) {
         return new DuplicateKeyException(
                 "E11000 duplicate key error" + (collection == null ? "" : " collection: " + collection) + " index: "
-                        + index.name() + " dup key: " + UpdateTree.describe(keyValue),
-                index.key(),
+                        + index + " dup key: " + UpdateTree.describe(keyValue),
+                key,
                 keyValue);
     }
 

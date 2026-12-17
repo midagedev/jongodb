@@ -19,9 +19,9 @@ public interface CollectionStore {
         throw new UnsupportedOperationException("replaceAll is not supported");
     }
 
-    /** Merges top-level fields into the document with the same {@code _id}, or inserts it, as {@code $merge} does. */
-    default void mergeById(final List<Document> documents, final boolean bypassDocumentValidation) {
-        throw new UnsupportedOperationException("mergeById is not supported");
+    /** Writes the results of a pipeline into this collection as its {@code $merge} stage says. */
+    default void merge(final List<Document> results, final MergeStage stage, final boolean bypassDocumentValidation) {
+        throw new UnsupportedFeatureException("aggregation.stage.$merge", "$merge is not supported by this store");
     }
 
     default ValidationOptions validationOptions() {

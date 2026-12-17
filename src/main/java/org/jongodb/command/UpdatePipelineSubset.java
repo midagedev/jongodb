@@ -13,10 +13,6 @@ final class UpdatePipelineSubset {
     private UpdatePipelineSubset() {}
 
     static ParseResult parse(final BsonArray pipeline) {
-        if (pipeline == null || pipeline.isEmpty()) {
-            return ParseResult.error(CommandErrors.badValue("update pipeline must not be empty"));
-        }
-
         final BsonArray copied = new BsonArray();
         for (final BsonValue stageValue : pipeline) {
             if (!stageValue.isDocument()) {

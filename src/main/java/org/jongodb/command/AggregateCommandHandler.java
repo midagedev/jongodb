@@ -3,17 +3,24 @@ package org.jongodb.command;
 import java.util.ArrayList;
 import java.util.List;
 import org.bson.BsonArray;
+import org.bson.BsonBoolean;
+import org.bson.BsonDateTime;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
+import org.bson.BsonInt32;
 import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.BsonValue;
 import org.jongodb.engine.CollationSupport;
 import org.jongodb.engine.DocumentValidationException;
+import org.jongodb.engine.DuplicateKeyException;
 
 public final class AggregateCommandHandler implements CommandHandler {
     private static final java.util.Set<String> DATABASE_STAGES =
             java.util.Set.of("$currentOp", "$listLocalSessions", "$listSessions");
+
+    /** Stands in for the collection name of {@code aggregate: 1}. */
+    static final String COLLECTIONLESS = "$cmd.aggregate";
 
     private final CommandStore store;
     private final CursorRegistry cursorRegistry;
@@ -37,10 +44,14 @@ public final class AggregateCommandHandler implements CommandHandler {
             return changeStreams.open(database, command);
         }
         final BsonValue target = command.get("aggregate");
-        if (target != null && target.isNumber() && target.asNumber().intValue() == 1) {
+        final boolean collectionless = target != null && target.isNumber() && target.asNumber().intValue() == 1;
+        if (collectionless && !"$documents".equals(firstStageName(command))) {
             return databaseAggregate(database, command);
         }
-        final String collection = readRequiredString(command, "aggregate");
+        if (!collectionless && "$documents".equals(firstStageName(command))) {
+            return CommandErrors.invalidNamespace("'$documents' can only be run with {aggregate: 1}");
+        }
+        final String collection = collectionless ? COLLECTIONLESS : readRequiredString(command, "aggregate");
         if (collection == null) {
             return CommandErrors.typeMismatch("aggregate must be a string");
         }
@@ -98,18 +109,31 @@ public final class AggregateCommandHandler implements CommandHandler {
         final List<BsonDocument> aggregatedDocuments;
         try {
             IndexHint.resolve(store, database, collection, command);
-            if (!pipeline.isEmpty() && pipeline.get(0).containsKey("$collStats")) {
-                final BsonDocument error = collStatsStage(database, collection, pipeline);
+            final CommandStore writeStore = CrudCommandOptionValidator.writeStore(store, command);
+            final String firstStage = pipeline.isEmpty() ? null : pipeline.get(0).getFirstKey();
+            if ("$collStats".equals(firstStage) || "$indexStats".equals(firstStage)) {
+                final BsonValue options = pipeline.get(0).get(firstStage);
+                final boolean collStats = "$collStats".equals(firstStage);
+                final BsonDocument error = collStats
+                        ? collStatsError(database, collection, options)
+                        : indexStatsError(options);
                 if (error != null) {
                     return error;
                 }
+                final List<BsonDocument> reported = collStats
+                        ? collStatsDocuments(database, collection, options)
+                        : indexStatsDocuments(database, collection);
+                // The report becomes the input of the remaining stages.
+                pipeline.set(0, new BsonDocument(
+                        "$documents", new BsonDocument("$literal", new BsonArray(reported))));
+                aggregatedDocuments = writeStore.aggregate(database, COLLECTIONLESS, List.copyOf(pipeline), collation);
+            } else {
+                aggregatedDocuments = writeStore.aggregate(database, collection, List.copyOf(pipeline), collation);
             }
-            aggregatedDocuments = !pipeline.isEmpty() && pipeline.get(0).containsKey("$collStats")
-                    ? collStatsDocuments(database, collection, pipeline.get(0).get("$collStats"))
-                    : CrudCommandOptionValidator.writeStore(store, command)
-                            .aggregate(database, collection, List.copyOf(pipeline), collation);
         } catch (final DocumentValidationException exception) {
             return CommandErrors.documentValidationFailure("PlanExecutor error during aggregation", exception);
+        } catch (final DuplicateKeyException exception) {
+            return CommandErrors.duplicateKey("PlanExecutor error during aggregation", exception);
         } catch (final IllegalArgumentException exception) {
             return CommandExceptionMapper.fromIllegalArgument(exception);
         }
@@ -146,9 +170,13 @@ public final class AggregateCommandHandler implements CommandHandler {
         if (pipelineValue == null || !pipelineValue.isArray()) {
             return CommandErrors.typeMismatch("pipeline must be an array");
         }
-        final BsonValue first = pipelineValue.asArray().isEmpty() ? null : pipelineValue.asArray().get(0);
-        if (first == null || !first.isDocument() || !DATABASE_STAGES.contains(first.asDocument().getFirstKey())) {
-            return CommandErrors.badValue("aggregate: 1 requires a $currentOp, $listLocalSessions or $listSessions stage");
+        if (pipelineValue.asArray().isEmpty()) {
+            return CommandErrors.invalidNamespace("{aggregate: 1} is not valid for an empty pipeline.");
+        }
+        final String stage = firstStageName(command);
+        if (stage == null || !DATABASE_STAGES.contains(stage)) {
+            return CommandErrors.invalidNamespace(
+                    "{aggregate: 1} is not valid for '" + stage + "'; a collection is required.");
         }
         final String namespace = database + ".$cmd.aggregate";
         final CursorRegistry.FindRegistration registration = cursorRegistry.openCursor(namespace, List.of(), 0);
@@ -160,9 +188,61 @@ public final class AggregateCommandHandler implements CommandHandler {
                 .append("ok", new BsonDouble(1.0));
     }
 
-    private BsonDocument collStatsStage(final String database, final String collection, final List<BsonDocument> pipeline) {
-        if (pipeline.size() > 1) {
-            return CommandErrors.notImplemented("stages after $collStats are not supported");
+    private static String firstStageName(final BsonDocument command) {
+        final BsonValue pipeline = command.get("pipeline");
+        if (pipeline == null || !pipeline.isArray() || pipeline.asArray().isEmpty()) {
+            return null;
+        }
+        final BsonValue first = pipeline.asArray().get(0);
+        return first.isDocument() && !first.asDocument().isEmpty() ? first.asDocument().getFirstKey() : null;
+    }
+
+    private static BsonDocument indexStatsError(final BsonValue options) {
+        return options.isDocument() && options.asDocument().isEmpty()
+                ? null
+                : CommandErrors.badValue("The $indexStats stage specification must be an empty object");
+    }
+
+    private List<BsonDocument> indexStatsDocuments(final String database, final String collection) {
+        final BsonDateTime since = new BsonDateTime(System.currentTimeMillis());
+        final List<BsonDocument> reported = new ArrayList<>();
+        for (final CommandStore.IndexMetadata index : store.listIndexes(database, collection)) {
+            final BsonDocument spec = new BsonDocument("v", new BsonInt32(2))
+                    .append("key", index.key())
+                    .append("name", new BsonString(index.name()));
+            if (index.unique() && !"_id_".equals(index.name())) {
+                spec.append("unique", BsonBoolean.TRUE);
+            }
+            if (index.sparse()) {
+                spec.append("sparse", BsonBoolean.TRUE);
+            }
+            if (index.partialFilterExpression() != null) {
+                spec.append("partialFilterExpression", index.partialFilterExpression());
+            }
+            if (index.collation() != null) {
+                spec.append("collation", index.collation());
+            }
+            if (index.expireAfterSeconds() != null) {
+                spec.append("expireAfterSeconds", new BsonInt64(index.expireAfterSeconds()));
+            }
+            // Queries do not use indexes here, so the usage counter stays at zero.
+            reported.add(new BsonDocument("name", new BsonString(index.name()))
+                    .append("key", index.key())
+                    .append("host", new BsonString("localhost:27017"))
+                    .append("accesses", new BsonDocument("ops", new BsonInt64(0)).append("since", since))
+                    .append("spec", spec));
+        }
+        return reported;
+    }
+
+    private BsonDocument collStatsError(final String database, final String collection, final BsonValue options) {
+        if (!options.isDocument()) {
+            return CommandErrors.typeMismatch("$collStats must take a nested object");
+        }
+        for (final String option : options.asDocument().keySet()) {
+            if (!"count".equals(option) && !"storageStats".equals(option)) {
+                return CommandErrors.notImplemented("$collStats option is not supported: " + option);
+            }
         }
         if (!AdminCommandSupport.collectionExists(store, database, collection)) {
             return CommandErrors.namespaceNotFound(database + "." + collection);
@@ -175,7 +255,7 @@ public final class AggregateCommandHandler implements CommandHandler {
         final BsonDocument stats = AdminCommandSupport.collectionStats(store, database, collection, 1.0);
         final BsonDocument result = new BsonDocument()
                 .append("ns", new BsonString(database + "." + collection))
-                .append("localTime", new org.bson.BsonDateTime(System.currentTimeMillis()));
+                .append("localTime", new BsonDateTime(System.currentTimeMillis()));
         if (spec.containsKey("count")) {
             result.append("count", stats.get("count"));
         }
