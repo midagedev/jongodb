@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,9 +24,37 @@ import org.bson.types.ObjectId;
  */
 final class UniqueIndexes {
     private final Map<String, Map<UniqueValueKey, Document>> ownersByIndex = new HashMap<>();
+    /** Indexes whose map another instance also uses; it is copied before the first change. */
+    private final Set<String> shared = new HashSet<>();
 
     void invalidate() {
         ownersByIndex.clear();
+        shared.clear();
+    }
+
+    /** The keys for a copy of the collection that holds the same document objects. */
+    UniqueIndexes share() {
+        final UniqueIndexes copy = new UniqueIndexes();
+        copy.ownersByIndex.putAll(ownersByIndex);
+        copy.shared.addAll(ownersByIndex.keySet());
+        shared.addAll(ownersByIndex.keySet());
+        return copy;
+    }
+
+    /** Builds all maps now, for a caller that changes keys before the documents. */
+    void build(final List<Document> documents, final Iterable<IndexMetadata> indexes) {
+        for (final IndexMetadata index : indexes) {
+            if (enforcesUniqueness(index)) {
+                owners(index, documents);
+            }
+        }
+    }
+
+    private Map<UniqueValueKey, Document> changeable(final IndexMetadata index) {
+        if (shared.remove(index.name())) {
+            ownersByIndex.computeIfPresent(index.name(), (name, owners) -> new HashMap<>(owners));
+        }
+        return ownersByIndex.get(index.name());
     }
 
     /**
@@ -56,7 +85,7 @@ final class UniqueIndexes {
     /** Records a document that {@link #requireInsertable} accepted. */
     void added(final Document document, final Iterable<IndexMetadata> indexes) {
         for (final IndexMetadata index : indexes) {
-            final Map<UniqueValueKey, Document> owners = ownersByIndex.get(index.name());
+            final Map<UniqueValueKey, Document> owners = changeable(index);
             if (owners != null) {
                 for (final UniqueValueKey key : uniqueKeysOf(document, index, indexCollation(index))) {
                     owners.put(key, document);
@@ -65,10 +94,10 @@ final class UniqueIndexes {
         }
     }
 
-    /** Forgets a stored document; to be called before its content changes. */
+    /** Forgets a stored document. */
     void removed(final Document document, final Iterable<IndexMetadata> indexes) {
         for (final IndexMetadata index : indexes) {
-            final Map<UniqueValueKey, Document> owners = ownersByIndex.get(index.name());
+            final Map<UniqueValueKey, Document> owners = changeable(index);
             if (owners != null) {
                 for (final UniqueValueKey key : uniqueKeysOf(document, index, indexCollation(index))) {
                     owners.remove(key, document);

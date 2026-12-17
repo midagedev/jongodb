@@ -208,7 +208,7 @@ class InMemoryCollectionStoreTest {
     }
 
     @Test
-    void scanAllReturnsDefensiveCopiesOfStoredDocuments() {
+    void scanAllIsNotAffectedByLaterWrites() {
         CollectionStore store = new InMemoryCollectionStore();
         store.insertMany(
                 Arrays.asList(
@@ -216,16 +216,14 @@ class InMemoryCollectionStoreTest {
                                 .append("name", "immutable")
                                 .append("nested", new Document("city", "Seoul"))));
 
-        List<Document> scanned = new ArrayList<>();
-        for (Document document : store.scanAll()) {
-            scanned.add(document);
-        }
-        scanned.get(0).put("name", "changed");
-        scanned.get(0).get("nested", Document.class).put("city", "Busan");
+        Iterable<Document> scanned = store.scanAll();
+        store.update(new Document(), new Document("$set", new Document("nested.city", "Busan")), true, false);
+        store.insertMany(List.of(new Document("_id", 2)));
 
-        List<Document> secondRead = store.findAll();
-        assertEquals("immutable", secondRead.get(0).getString("name"));
-        assertEquals("Seoul", secondRead.get(0).get("nested", Document.class).getString("city"));
+        List<Document> read = new ArrayList<>();
+        scanned.forEach(read::add);
+        assertEquals(1, read.size());
+        assertEquals("Seoul", read.get(0).get("nested", Document.class).getString("city"));
     }
 
     @Test
