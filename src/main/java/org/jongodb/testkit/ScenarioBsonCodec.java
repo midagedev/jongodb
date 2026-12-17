@@ -306,11 +306,6 @@ final class ScenarioBsonCodec {
                 source,
                 "replacement",
                 "replacement must be a document");
-        if (replacement.isEmpty()) {
-            throw new CommandCanonicalizer.ValidationException(
-                    CommandCanonicalizer.ErrorKind.BAD_VALUE,
-                    "replacement must not be empty");
-        }
         if (CommandCanonicalizer.containsTopLevelOperator(replacement)) {
             throw new CommandCanonicalizer.ValidationException(
                     CommandCanonicalizer.ErrorKind.BAD_VALUE,
@@ -405,11 +400,6 @@ final class ScenarioBsonCodec {
                 source,
                 "replacement",
                 "replacement must be a document");
-        if (replacement.isEmpty()) {
-            throw new CommandCanonicalizer.ValidationException(
-                    CommandCanonicalizer.ErrorKind.BAD_VALUE,
-                    "replacement must not be empty");
-        }
         if (CommandCanonicalizer.containsTopLevelOperator(replacement)) {
             throw new CommandCanonicalizer.ValidationException(
                     CommandCanonicalizer.ErrorKind.BAD_VALUE,
