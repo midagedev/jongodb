@@ -62,7 +62,7 @@ class FindAndModifyCommandE2ETest {
 
         final BsonDocument countAfter = dispatcher.dispatch(BsonDocument.parse(
                 "{\"count\":\"users\",\"$db\":\"app\",\"query\":{\"name\":\"alpha\"}}"));
-        assertEquals(1L, countAfter.getInt64("n").getValue());
+        assertEquals(1L, countAfter.getInt32("n").getValue());
     }
 
     @Test

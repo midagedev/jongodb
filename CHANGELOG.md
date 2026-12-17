@@ -24,10 +24,13 @@ All notable changes to this project are documented in this file.
 - `find` rejects unknown fields (40415), a negative `limit` or `skip` (51024), and `returnKey`/`showRecordId`, which it ignored before.
 - A failing statement in `update`, `delete`, or `insert` is reported in `writeErrors`, as on the server, so drivers throw `MongoWriteException` or `MongoBulkWriteException` with the counts of the other statements instead of `MongoCommandException`; unordered writes run the remaining statements. Features jongodb does not support still fail the whole command.
 - `listIndexes` has the server's shape: no `unique` on `_id_`, no `ns`, an int32 `expireAfterSeconds`, collations with their defaults, and `NamespaceNotFound` (26) for a missing collection. `drop` of a missing collection and `create` of an existing one with the same options succeed, as on MongoDB 7.0.
-- `insert` rejects an `_id` that is an array, a regular expression, or undefined (53), and an empty batch fails with `InvalidLength` (16). The `count` response no longer has an extra `count` field.
+- `insert` rejects an `_id` that is an array, a regular expression, or undefined (53), and an empty batch fails with `InvalidLength` (16). The `count` response has an int `n` and no longer an extra `count` field.
 - Commands are checked as the server checks them: an unknown field in `insert`, `update`, `delete`, `aggregate`, `count`, `createIndexes`, and others is an error (40415), as are a missing required field (40414), a negative `maxTimeMS`, and an invalid collection name (73). Typos in raw commands were ignored before.
 - `createIndexes` validates index specifications: key values and names, unknown options (197), compound TTL indexes, `sparse` together with `partialFilterExpression`, and operators a partial index does not allow (67). A document with two parallel arrays in a compound index is rejected (171).
 - `collation` requires a `locale` MongoDB knows (`ko`, not `ko_KR`).
+- Unique indexes keep their keys in hash maps: a single insert, update, or delete no longer reads the whole collection, and neither does a filter with an equality or `$in` condition on `_id` or another unique field. With 20,000 documents, `insertOne` went from 4.2 ms to 0.08 ms and `updateOne` by `_id` from 4.3 ms to 0.07 ms.
+- `find({_id: {$in: [...]}})` without a sort returns documents in `_id` order, as the server's index scan does, instead of insertion order.
+- A multi-document update changes documents one after the other, as on the server: a failure leaves the earlier ones updated, and a key that a later document would free is still taken. It changed nothing on failure before.
 - `BadValue` errors carry code 2, as on the server, instead of 14. A filter error names the server's code where it has its own, such as 51091 for an invalid regular expression.
 - An unexpected failure while handling a command now answers with error code 1 (`InternalError`) instead of closing the connection.
 - `create` and `collMod` no longer ignore `validator`, so fixtures that violate their own validator now fail.
@@ -39,6 +42,8 @@ All notable changes to this project are documented in this file.
 - Default local project version moved to `0.1.13-SNAPSHOT`.
 
 ### Fixed
+- Duplicate key errors name the collection and print values as the server does (`ObjectId('...')`), and carry `keyPattern` and `keyValue`. A unique index treats `[]` and `null` as different values.
+- A replacement without `_id` counts as a modification even if nothing changes, and a pipeline update that only changes a number type or the field order counts as one too.
 - `insert` stores `_id` as the first field, wherever the client put it.
 - `listIndexes` reports `hidden`, `background`, text index weights and language, and 2dsphere versions, and state export keeps them. `listCollections` filters accept query operators.
 - `collation` applies to `update` and `delete` (filter, `$` position, `$pull`, `$addToSet`, `arrayFilters`); it was checked and then ignored, so those commands could miss documents. A `hint` naming a missing index fails on `update`, `delete`, and `findAndModify`.

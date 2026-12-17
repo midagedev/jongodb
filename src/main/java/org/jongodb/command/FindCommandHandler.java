@@ -132,8 +132,12 @@ public final class FindCommandHandler implements CommandHandler {
             final IndexHint hint = order == null
                     ? IndexHint.resolve(store, database, collection, new BsonDocument("hint", sort))
                     : IndexHint.resolve(store, database, collection, command);
+            // The store answers a condition on a unique field in that field's order; below $and it scans the collection.
+            final BsonDocument scan = filter.isEmpty() || (order != null && !command.containsKey("hint"))
+                    ? filter
+                    : new BsonDocument("$and", new BsonArray(List.of(filter)));
             final List<BsonDocument> scanned = hint.scanOrder(
-                    store.find(database, collection, filter, collation), command.get("min"), command.get("max"), collation);
+                    store.find(database, collection, scan, collation), command.get("min"), command.get("max"), collation);
             final List<BsonDocument> ordered = order == null ? scanned : order.sort(scanned);
             projectedDocuments = applyProjection(skipAndLimit(ordered, skip, limit), projection, filter);
         } catch (final Projection.Failure failure) {

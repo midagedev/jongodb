@@ -6,10 +6,13 @@ import org.bson.BsonArray;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
 import org.bson.BsonInt32;
+import org.bson.BsonInt64;
+import org.bson.BsonNumber;
 import org.bson.BsonString;
 import org.bson.BsonType;
 import org.bson.BsonValue;
 import org.jongodb.engine.DocumentValidationException;
+import org.jongodb.engine.DuplicateKeyException;
 
 /**
  * Catalog of wire-compatible command errors used by command handlers.
@@ -122,8 +125,10 @@ final class CommandErrors {
         return error(message, CODE_INDEX_KEY_SPECS_CONFLICT, "IndexKeySpecsConflict");
     }
 
-    static BsonDocument duplicateKey(final String message) {
-        return error(message, CODE_DUPLICATE_KEY, "DuplicateKey");
+    static BsonDocument duplicateKey(final DuplicateKeyException exception) {
+        return error(exception.getMessage(), CODE_DUPLICATE_KEY, "DuplicateKey")
+                .append("keyPattern", EngineBackedCommandStore.toBsonDocument(exception.keyPattern()))
+                .append("keyValue", EngineBackedCommandStore.toBsonDocument(exception.keyValue()));
     }
 
     static BsonDocument namespaceNotFound(final String namespace) {
@@ -170,13 +175,20 @@ final class CommandErrors {
     }
 
     /** Turns a command error into an entry of {@code writeErrors}; the server sends no codeName there. */
+    /** A counter the server reports as an int unless it needs a long. */
+    static BsonNumber count(final long value) {
+        return value == (int) value ? new BsonInt32((int) value) : new BsonInt64(value);
+    }
+
     static BsonDocument writeError(final int index, final BsonDocument error) {
         final BsonDocument entry = new BsonDocument()
                 .append("index", new BsonInt32(index))
                 .append("code", error.get("code"))
                 .append("errmsg", error.get("errmsg"));
-        if (error.containsKey("errInfo")) {
-            entry.append("errInfo", error.get("errInfo"));
+        for (final String detail : List.of("errInfo", "keyPattern", "keyValue")) {
+            if (error.containsKey(detail)) {
+                entry.append(detail, error.get(detail));
+            }
         }
         return entry;
     }

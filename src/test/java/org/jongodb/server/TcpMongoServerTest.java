@@ -107,7 +107,7 @@ final class TcpMongoServerTest {
                 assertNotNull(response);
                 final BsonDocument responseDoc = decodeReplyDocument(response);
                 assertEquals(1.0, responseDoc.getNumber("ok").doubleValue(), 0.0);
-                assertEquals(1L, responseDoc.getInt64("n").getValue());
+                assertEquals(1L, responseDoc.getInt32("n").getValue());
             }
         }
     }
@@ -136,7 +136,7 @@ final class TcpMongoServerTest {
                 assertNotNull(response);
                 final BsonDocument responseDoc = decodeReplyDocument(response);
                 assertEquals(1.0, responseDoc.getNumber("ok").doubleValue(), 0.0);
-                assertEquals(1L, responseDoc.getInt64("n").getValue());
+                assertEquals(1L, responseDoc.getInt32("n").getValue());
             }
         }
     }

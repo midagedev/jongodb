@@ -139,7 +139,10 @@ final class UpdateApplier {
                 next.put(field.getKey(), DocumentCopies.copyAny(field.getValue()));
             }
         }
-        if (identical(document, next)) {
+        // The server compares with the replacement as sent, so one without a leading _id always counts as a change.
+        if (!replacement.isEmpty()
+                && "_id".equals(replacement.keySet().iterator().next())
+                && identical(document, next)) {
             return false;
         }
         document.clear();
@@ -714,7 +717,7 @@ final class UpdateApplier {
     }
 
     /** Same BSON: field order and number types count, unlike {@link MongoValueComparator#equals}. */
-    private static boolean identical(final Object left, final Object right) {
+    static boolean identical(final Object left, final Object right) {
         if (left instanceof Map<?, ?> leftMap && right instanceof Map<?, ?> rightMap) {
             if (leftMap.size() != rightMap.size()) {
                 return false;

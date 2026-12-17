@@ -182,7 +182,7 @@ class QuerySemanticsTest {
     @Test
     void documentIdsDifferingInFieldOrderAreDistinct() {
         run("{insert:'d',documents:[{_id:{a:1,b:2}},{_id:{b:2,a:1}},{_id:{a:{$numberLong:'1'},b:2.0}}]}");
-        assertEquals(2, run("{count:'d'}").getInt64("n").getValue());
+        assertEquals(2, run("{count:'d'}").getInt32("n").getValue());
     }
 
     private BsonDocument run(final String command) {

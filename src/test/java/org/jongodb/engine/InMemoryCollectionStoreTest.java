@@ -293,7 +293,7 @@ class InMemoryCollectionStoreTest {
     }
 
     @Test
-    void updateManyRejectsIncForNonNumericTargetsWithoutPartialUpdates() {
+    void updateManyStopsAtNonNumericIncTargetAndKeepsEarlierUpdates() {
         CollectionStore store = new InMemoryCollectionStore();
 
         store.insertMany(
@@ -310,7 +310,7 @@ class InMemoryCollectionStoreTest {
                                         new Document("$inc", new Document("count", 1))));
         assertTrue(error.getMessage().contains("Cannot apply $inc to a value of non-numeric type"));
 
-        assertEquals(1, byId(store.findAll(), 1).getInteger("count"));
+        assertEquals(2, byId(store.findAll(), 1).getInteger("count"));
         assertEquals("oops", byId(store.findAll(), 2).getString("count"));
     }
 

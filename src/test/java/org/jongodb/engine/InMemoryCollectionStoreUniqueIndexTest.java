@@ -119,7 +119,7 @@ class InMemoryCollectionStoreUniqueIndexTest {
     }
 
     @Test
-    void updateReportsLaterDocumentInCollectionOrder() {
+    void updateReportsTheKeyItTriedToWrite() {
         final InMemoryCollectionStore store =
                 storeWithUniqueIndex("email", new Document("locale", "en").append("strength", 2));
         store.insertMany(List.of(
@@ -133,7 +133,7 @@ class InMemoryCollectionStoreUniqueIndexTest {
                         new Document("$set", new Document("email", "LATER@example.com")),
                         false,
                         false));
-        assertTrue(modifiedFirst.getMessage().contains("Later@example.com"), modifiedFirst.getMessage());
+        assertTrue(modifiedFirst.getMessage().contains("LATER@example.com"), modifiedFirst.getMessage());
 
         final DuplicateKeyException modifiedLast = assertThrows(
                 DuplicateKeyException.class,
@@ -146,7 +146,7 @@ class InMemoryCollectionStoreUniqueIndexTest {
     }
 
     @Test
-    void multiUpdateRejectsDocumentsMovedOntoTheSameKey() {
+    void multiUpdateStopsAtTheFirstDuplicateAndKeepsEarlierUpdates() {
         final InMemoryCollectionStore store = storeWithUniqueIndex("slot", null);
         store.insertMany(List.of(
                 new Document("_id", 1).append("slot", 1).append("group", "g"),
@@ -161,7 +161,54 @@ class InMemoryCollectionStoreUniqueIndexTest {
                         true,
                         false));
 
-        assertEquals(List.of(1, 2, 3), slots(store));
+        assertEquals(List.of(9, 2, 3), slots(store));
+    }
+
+    @Test
+    void everyWriteKeepsTheKeysCurrent() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("slot", null);
+        store.insertMany(List.of(new Document("_id", 1).append("slot", 1), new Document("_id", 2).append("slot", 2)));
+
+        store.update(new Document("_id", 1), new Document("$set", new Document("slot", 3)), false, false);
+        assertEquals(List.of(), store.find(new Document("slot", 1)));
+        assertEquals(1, store.find(new Document("slot", 3L)).size());
+
+        store.deleteMany(new Document("slot", 2));
+        assertDoesNotThrow(() -> store.insertMany(
+                List.of(new Document("_id", 2).append("slot", 1), new Document("_id", 4).append("slot", 2))));
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(
+                        List.of(new Document("_id", 5).append("slot", 5), new Document("_id", 6).append("slot", 3))));
+        assertDoesNotThrow(() -> store.insertMany(List.of(new Document("_id", 5).append("slot", 5))));
+
+        store.replaceAll(List.of(new Document("_id", 9).append("slot", 9)), false);
+        assertEquals(List.of(), store.find(new Document("slot", 5)));
+        assertEquals(1, store.find(new Document("_id", 9)).size());
+    }
+
+    @Test
+    void emptyArrayAndNullAreDifferentKeys() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("slot", null);
+        assertDoesNotThrow(() -> store.insertMany(List.of(
+                new Document("_id", 1).append("slot", List.of()), new Document("_id", 2).append("slot", null))));
+        assertThrows(
+                DuplicateKeyException.class,
+                () -> store.insertMany(List.of(new Document("_id", 3).append("slot", List.of()))));
+    }
+
+    @Test
+    void inConditionOnUniqueFieldReturnsIndexOrder() {
+        final InMemoryCollectionStore store = storeWithUniqueIndex("email", null);
+        store.insertMany(List.of(new Document("_id", 5).append("email", "a"), new Document("_id", 2).append("email", "b"),
+                new Document("_id", 9).append("email", "c")));
+        assertEquals(
+                List.of(2, 5, 9),
+                store.find(new Document("_id", new Document("$in", List.of(9, 5L, 2)))).stream()
+                        .map(document -> document.get("_id"))
+                        .toList());
+        assertEquals(
+                1, store.find(new Document("_id", new Document("$in", List.of(5, 9))).append("email", "c")).size());
     }
 
     @Test
