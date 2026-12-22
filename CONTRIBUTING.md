@@ -11,6 +11,13 @@ Run the full test suite before opening a PR:
 gradle test
 ```
 
+## Contributions made with agents are welcome
+
+Use a coding agent for the code, the issue or the pull request, as much as you
+like. Give it this page to read first. The bar is the same as for any other
+change: it does what the description says, and the checks in the pull request
+checklist were really run.
+
 ## Contribution Scope
 
 Useful contribution areas:
