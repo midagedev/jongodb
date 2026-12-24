@@ -17,6 +17,9 @@ on:
       - "v*.*.*"
       - "node-v*.*.*"
 
+# npm trusts this file in this repository (trusted publishing), so there is no token: it takes the identity that GitHub gives
+# the run, which needs `id-token: write` and npm 11.5.1 or later. If the file is renamed, the packages on npmjs.com have to be
+# told.
 permissions:
   attestations: write
   contents: read
@@ -127,7 +130,7 @@ jobs:
             workspace: "@jongodb/memory-server-bin-linux-x64-gnu"
             workspace_dir: "packages/memory-server-bin-linux-x64-gnu"
             output_name: "jongodb"
-          - runner: macos-14
+          - runner: macos-15
             workspace: "@jongodb/memory-server-bin-darwin-arm64"
             workspace_dir: "packages/memory-server-bin-darwin-arm64"
             output_name: "jongodb"
@@ -135,8 +138,6 @@ jobs:
             workspace: "@jongodb/memory-server-bin-win32-x64"
             workspace_dir: "packages/memory-server-bin-win32-x64"
             output_name: "jongodb"
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -150,7 +151,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           registry-url: "https://registry.npmjs.org"
 
@@ -202,22 +203,11 @@ jobs:
         with:
           subject-path: ${{ steps.pack_binary.outputs.file }}
 
-      - name: Validate npm credentials for publish
-        if: needs.meta.outputs.should_publish == 'true'
-        shell: bash
-        run: |
-          if [[ -z "${NPM_TOKEN}" ]]; then
-            echo "NPM_TOKEN secret is required for publish runs."
-            exit 1
-          fi
-
       - name: npm publish dry-run
         run: npm publish "${{ steps.pack_binary.outputs.file }}" --access public --provenance --dry-run
 
       - name: npm publish
         if: needs.meta.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish "${{ steps.pack_binary.outputs.file }}" --access public --provenance
 
   publish-core:
@@ -225,8 +215,6 @@ jobs:
     needs: [meta, verify, publish-binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -234,7 +222,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           registry-url: "https://registry.npmjs.org"
 
@@ -266,20 +254,9 @@ jobs:
         with:
           subject-path: ${{ steps.pack_core.outputs.file }}
 
-      - name: Validate npm credentials for publish
-        if: needs.meta.outputs.should_publish == 'true'
-        shell: bash
-        run: |
-          if [[ -z "${NPM_TOKEN}" ]]; then
-            echo "NPM_TOKEN secret is required for publish runs."
-            exit 1
-          fi
-
       - name: npm publish dry-run
         run: npm publish "${{ steps.pack_core.outputs.file }}" --access public --provenance --dry-run
 
       - name: npm publish
         if: needs.meta.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish "${{ steps.pack_core.outputs.file }}" --access public --provenance

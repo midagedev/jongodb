@@ -52,7 +52,8 @@ Use this when publishing `@jongodb/memory-server`:
 1. Confirm `Node Adapter Release` workflow verify job is green.
 2. Confirm package version is set explicitly (`vX.Y.Z` shared release tag, `node-vX.Y.Z` node-only tag, or manual input).
 3. Confirm version bump rationale aligns with `docs/NODE_SEMVER_POLICY.md` (patch/minor/major classification).
-4. Confirm npm scope ownership for `@jongodb` and valid `NPM_TOKEN` in GitHub repository secrets.
+4. Confirm that each of the four npm packages trusts `midagedev/jongodb` with the workflow file `npm-node-release.yml`
+   (`npm trust list <package>`). Publishing uses this trust and no token.
 5. Confirm GraalVM native-image is available in workflow runners (linux, macOS, windows) for binary jobs.
 6. Confirm platform binary packages publish first:
    - `@jongodb/memory-server-bin-linux-x64-gnu`
@@ -64,7 +65,7 @@ Use this when publishing `@jongodb/memory-server`:
 10. Confirm staged binary package metadata contains refreshed `jongodb.sha256` checksum before publish.
 11. Confirm GitHub Artifact Attestations are generated for packed tarballs (`actions/attest-build-provenance`).
 12. Run `npm publish --dry-run` and review package contents.
-13. Publish only when `NPM_TOKEN` is configured and verify npm registry visibility.
+13. Publish and verify npm registry visibility.
 14. Update README usage examples with the released package version.
 
 ## Node Canary Channel Gate (Draft)
