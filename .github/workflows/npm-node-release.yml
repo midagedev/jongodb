@@ -130,7 +130,7 @@ jobs:
             workspace: "@jongodb/memory-server-bin-linux-x64-gnu"
             workspace_dir: "packages/memory-server-bin-linux-x64-gnu"
             output_name: "jongodb"
-          - runner: macos-14
+          - runner: macos-15
             workspace: "@jongodb/memory-server-bin-darwin-arm64"
             workspace_dir: "packages/memory-server-bin-darwin-arm64"
             output_name: "jongodb"
